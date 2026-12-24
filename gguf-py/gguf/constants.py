@@ -7875,6 +7875,7 @@ class GGMLQuantizationType(IntEnum):
     F8_E4M3 = 43
     Q3_8    = 44
     Q2_8    = 45
+    Q2_16   = 46
     PTQ1_0  = 143
 
 
@@ -7935,6 +7936,7 @@ class LlamaFileType(IntEnum):
     MOSTLY_F8_E4M3       = 42  # except 1d tensors
     MOSTLY_Q3_8          = 43  # except 1d tensors
     MOSTLY_Q2_8          = 44  # except 1d tensors
+    MOSTLY_Q2_16         = 45  # except 1d tensors
     MOSTLY_PTQ1_0        = 143  # except 1d tensors
 
     GUESSED              = 1024  # not specified in the model file
@@ -8139,6 +8141,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.F8_E4M3: (1, 1),
     GGMLQuantizationType.Q3_8:    (256, 2 + 16 + 96),
     GGMLQuantizationType.Q2_8:    (256, 2 + 16 + 64),
+    GGMLQuantizationType.Q2_16:   (256, 2 + 8 + 64),
     GGMLQuantizationType.PTQ1_0:  (128, 2 + 24 + 2),
 }
 

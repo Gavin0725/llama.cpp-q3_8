@@ -372,6 +372,8 @@ extern DECL_MMQ_CASE(GGML_TYPE_IQ4_NL);
 extern DECL_MMQ_CASE(GGML_TYPE_IQ4_XS);
 extern DECL_MMQ_CASE(GGML_TYPE_Q3_8);
 extern DECL_MMQ_CASE(GGML_TYPE_Q2_8);
+
+extern DECL_MMQ_CASE(GGML_TYPE_Q2_16);
 // -----------------------------------------
 extern DECL_MMQ_CASE(GGML_TYPE_MXFP4);
 extern DECL_MMQ_CASE(GGML_TYPE_NVFP4);

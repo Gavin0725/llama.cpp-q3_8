@@ -1965,6 +1965,27 @@ static __device__ const uint2 k_q3_8_mmq_lut[128] = {
     {0xE9D0AF81u, 0x56351800u},
 };
 
+// Precomputed L1-cached (512 B) scaled INT8 codebook LUT for Q2_16 MMQ:
+// Index = (flip << 6) | (sc_max << 3) | sc_idx  (cb0={-79,0,53,127}, cb1={-127,-53,0,79})
+static __device__ const uint32_t k_q2_16_mmq_lut[128] = {
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x7F3500B1u, 0x7F6A0081u, 0x7F7F0081u, 0x7F7F0081u, 0x7F7F0081u, 0x7F7F0081u, 0x7F7F0081u,
+    0x00000000u, 0x401B00D8u, 0x7F3500B1u, 0x7F500089u, 0x7F6A0081u, 0x7F7F0081u, 0x7F7F0081u, 0x7F7F0081u,
+    0x00000000u, 0x2A1200E6u, 0x552300CBu, 0x7F3500B1u, 0x7F470097u, 0x7F6A0081u, 0x7F7F0081u, 0x7F7F0081u,
+    0x00000000u, 0x200D00ECu, 0x401B00D8u, 0x5F2800C5u, 0x7F3500B1u, 0x7F500089u, 0x7F6A0081u, 0x7F7F0081u,
+    0x00000000u, 0x150900F3u, 0x2A1200E6u, 0x401B00D8u, 0x552300CBu, 0x7F3500B1u, 0x7F470097u, 0x7F6A0081u,
+    0x00000000u, 0x100700F6u, 0x200D00ECu, 0x301400E2u, 0x401B00D8u, 0x5F2800C5u, 0x7F3500B1u, 0x7F500089u,
+    0x00000000u, 0x0B0400F9u, 0x150900F3u, 0x200D00ECu, 0x2A1200E6u, 0x401B00D8u, 0x552300CBu, 0x7F3500B1u,
+    0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
+    0x00000000u, 0x4F00CB81u, 0x7F009681u, 0x7F008181u, 0x7F008181u, 0x7F008181u, 0x7F008181u, 0x7F008181u,
+    0x00000000u, 0x2800E5C0u, 0x4F00CB81u, 0x7700B081u, 0x7F009681u, 0x7F008181u, 0x7F008181u, 0x7F008181u,
+    0x00000000u, 0x1A00EED6u, 0x3500DDABu, 0x4F00CB81u, 0x6900B981u, 0x7F009681u, 0x7F008181u, 0x7F008181u,
+    0x00000000u, 0x1400F3E0u, 0x2800E5C0u, 0x3B00D8A1u, 0x4F00CB81u, 0x7700B081u, 0x7F009681u, 0x7F008181u,
+    0x00000000u, 0x0D00F7EBu, 0x1A00EED6u, 0x2800E5C0u, 0x3500DDABu, 0x4F00CB81u, 0x6900B981u, 0x7F009681u,
+    0x00000000u, 0x0A00F9F0u, 0x1400F3E0u, 0x1E00ECD0u, 0x2800E5C0u, 0x3B00D8A1u, 0x4F00CB81u, 0x7700B081u,
+    0x00000000u, 0x0700FCF5u, 0x0D00F7EBu, 0x1400F3E0u, 0x1A00EED6u, 0x2800E5C0u, 0x3500DDABu, 0x4F00CB81u,
+};
+
 static __device__ const uint32_t k_q2_8_mmq_lut[128] = {
     0x00000000u,
     0x00000000u,
@@ -2235,6 +2256,75 @@ template <ggml_type type, int J, bool fallback> static __device__ __forceinline_
 
             dst_qs[sub * 2 + 0] = (int) ggml_cuda_byte_perm(lut, lut, sel0);
             dst_qs[sub * 2 + 1] = (int) ggml_cuda_byte_perm(lut, lut, sel1);
+        }
+    }
+}
+
+template <ggml_type type, int J, bool fallback> static __device__ __forceinline__ void ggml_cuda_mmq_load_tiles_q2_16(
+        const char * __restrict__ x, const char * __restrict__ x_gate, int * __restrict__ x_tile, const int kbx0, const int i_max, const int stride) {
+    GGML_UNUSED(x_gate);
+
+    constexpr int warp_size       = ggml_cuda_get_physical_warp_size();
+    constexpr int nwarps          = ggml_cuda_mmq_get_nthreads(type, J, fallback, GGML_PREC_Q8) / warp_size;
+    constexpr int I               = ggml_cuda_mmq_get_I(type, J, fallback, GGML_PREC_Q8);
+    constexpr int sram_stride     = ggml_cuda_mmq_get_sram_stride(type, J, fallback, GGML_PREC_Q8);
+    constexpr int threads_per_row = 8; // 8 groups x 32 weights = 256 weights = 1 block_q2_16 (74 B, 2-byte aligned)
+    constexpr int nrows           = warp_size / threads_per_row;
+
+    int   * x_qs = (int   *)  x_tile;
+    float * x_df = (float *) (x_qs + 2 * MMQ_TILE_NE_K);
+
+    const int g    = threadIdx.x % threads_per_row;
+    const int half = g >> 2;
+
+#pragma unroll
+    for (int i0 = 0; i0 < I; i0 += nwarps * nrows) {
+        int i = i0 + threadIdx.y * nrows + threadIdx.x / threads_per_row;
+        if (fallback) {
+            i = min(i, i_max);
+        }
+
+        const block_q2_16 * bxi = (const block_q2_16 *) x + kbx0 + i * stride;
+
+        // 2-byte aligned loads for ue4m4[2], scales[g], and qs[8*g..8*g+7] (ZERO LDG.E.U8!)
+        const uint32_t ue16    = (uint32_t) (*(const uint16_t *) bxi->ue4m4);
+        const uint8_t  ue      = (uint8_t) (half ? (ue16 >> 8) : (ue16 & 0xFFu));
+        const uint16_t sc_pair = *(const uint16_t *) (bxi->scales + (g & ~1));
+        const uint32_t sc8     = (g & 1) ? (uint32_t) (sc_pair >> 8) : (uint32_t) (sc_pair & 0xFFu);
+
+        const int s0 = (int) (sc8 & 7u);
+        const int s1 = (int) ((sc8 >> 4) & 7u);
+        const int sc_max = max(s0, s1);
+        const int k2_max = (int) (ggml_cuda_byte_perm(0x03020100u, 0x0C080604u, (uint32_t) sc_max) & 0xFFu);
+
+        constexpr bool staggered = ggml_cuda_mmq_get_sram_staggered(type, J, fallback, GGML_PREC_Q8);
+        x_df[i * sram_stride + g + (staggered ? (i / 8) % 4 : 0)] =
+            ggml_cuda_ue4m4_to_fp32(ue) * (float) k2_max * (1.0f / 254.0f);
+
+        const uint8_t * qp_base = bxi->qs + g * 8;
+        const uint32_t q32[2] = {
+            (uint32_t) get_int_b2(qp_base, 0),
+            (uint32_t) get_int_b2(qp_base, 1),
+        };
+
+        int * dst_qs = x_qs + i * sram_stride + g * 8;
+        const int smax_bits = sc_max << 3;
+
+#pragma unroll
+        for (int sub = 0; sub < 2; ++sub) {
+            const uint32_t sc     = (sc8 >> (4 * sub)) & 0x0Fu;
+            const int      sc_idx = (int) (sc & 7u);
+            const int      flip   = (int) (sc >> 3);
+
+            const uint32_t lut = __ldg(&k_q2_16_mmq_lut[(flip << 6) | smax_bits | sc_idx]);
+            const uint32_t qv  = q32[sub];
+
+#pragma unroll
+            for (int b = 0; b < 4; ++b) {
+                const uint32_t qb  = (qv >> (8 * b)) & 0xFFu;
+                const uint32_t sel = (qb & 0x03u) | ((qb & 0x0Cu) << 2) | ((qb & 0x30u) << 4) | ((qb & 0xC0u) << 6);
+                dst_qs[sub * 4 + b] = (int) ggml_cuda_byte_perm(lut, lut, sel);
+            }
         }
     }
 }

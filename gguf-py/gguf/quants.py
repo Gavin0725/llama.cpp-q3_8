@@ -103,6 +103,7 @@ BYTESWAP_FIELDS: dict[GGMLQuantizationType, tuple[tuple[int, type[np.unsignedint
     GGMLQuantizationType.F8_E4M3: (),                                                 # noop
     GGMLQuantizationType.Q3_8:    (),                                                 # byte-oriented
     GGMLQuantizationType.Q2_8:    (),                                                 # byte-oriented
+    GGMLQuantizationType.Q2_16:   (),                                                 # byte-oriented
     GGMLQuantizationType.I8:      (),                                                 # noop
 }
 
@@ -1613,6 +1614,37 @@ class Q2_8(__Quant, qtype=GGMLQuantizationType.Q2_8):
         u16 = qs2[:, :, 0] | (qs2[:, :, 1] << np.uint16(8))
         shifts = np.arange(0, 16, 2, dtype=np.uint16).reshape((1, 1, 8))
         codes = ((u16[:, :, None] >> shifts) & np.uint16(3)).astype(np.uint8) | flip[:, :, None]
+
+        vals = cls.kvalues[codes]
+        dm = (d_super * k2)[:, :, None]
+        return (dm * vals).reshape((n_blocks, 256))
+
+
+class Q2_16(__Quant, qtype=GGMLQuantizationType.Q2_16):
+    kvalues = np.array(
+        [-79, 0, 53, 127, -127, -53, 0, 79],
+        dtype=np.float32,
+    )
+    kscales_x2 = np.array([0, 1, 2, 3, 4, 6, 8, 12], dtype=np.float32)
+
+    @classmethod
+    def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
+        n_blocks = blocks.shape[0]
+        ue, scales, qs = np.hsplit(blocks, [2, 10])
+
+        d_super = _ue4m4_to_fp32(ue) * np.float32(1.0 / 254.0)  # (n_blocks, 2)
+        d_super = np.repeat(d_super, 8, axis=1)                 # (n_blocks, 16)
+
+        sc_lo = scales & np.uint8(0x0F)
+        sc_hi = scales >> np.uint8(4)
+        sc = np.stack([sc_lo, sc_hi], axis=-1).reshape((n_blocks, 16))
+        k2 = cls.kscales_x2[sc & np.uint8(7)]
+        flip = np.where((sc & np.uint8(8)) != 0, np.uint8(4), np.uint8(0))
+
+        qs4 = qs.reshape((n_blocks, 16, 4)).astype(np.uint32)
+        u32 = qs4[:, :, 0] | (qs4[:, :, 1] << np.uint32(8)) | (qs4[:, :, 2] << np.uint32(16)) | (qs4[:, :, 3] << np.uint32(24))
+        shifts = np.arange(0, 32, 2, dtype=np.uint32).reshape((1, 1, 16))
+        codes = ((u32[:, :, None] >> shifts) & np.uint32(3)).astype(np.uint8) | flip[:, :, None]
 
         vals = cls.kvalues[codes]
         dm = (d_super * k2)[:, :, None]
