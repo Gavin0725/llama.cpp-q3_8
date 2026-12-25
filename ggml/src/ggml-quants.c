@@ -12,6 +12,10 @@
 #include <float.h>
 #include <stdlib.h> // for qsort
 #include <stdio.h>  // for GGML_ASSERT
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#include <immintrin.h>
+#define GGML_Q38_HAS_AVX2_DISPATCH 1
+#endif
 
 #ifdef GGML_USE_OPENMP
 #include <omp.h>
@@ -5904,7 +5908,586 @@ static inline int q3_8_level_idx(float u, const float * th) {
          + (u >= th[4]) + (u >= th[5]) + (u >= th[6]);
 }
 
+#if defined(GGML_Q38_HAS_AVX2_DISPATCH)
+static int qx8_cpu_has_avx2_fma(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        __builtin_cpu_init();
+        cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+    }
+    return cached;
+}
+
+__attribute__((target("avx2,fma")))
+static inline float qx8_hsum_f32x8(__m256 v) {
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 s  = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    return _mm_cvtss_f32(s);
+}
+
+__attribute__((target("avx2,fma")))
+static inline void qx8_hsum2_f32x8(__m256 a, __m256 b, float * out_a, float * out_b) {
+    __m256 ab = _mm256_hadd_ps(a, b);
+    __m128 lo = _mm256_castps256_ps128(ab);
+    __m128 hi = _mm256_extractf128_ps(ab, 1);
+    __m128 s  = _mm_add_ps(lo, hi);
+    __m128 s2 = _mm_hadd_ps(s, s);
+    *out_a = _mm_cvtss_f32(s2);
+    *out_b = _mm_cvtss_f32(_mm_shuffle_ps(s2, s2, 1));
+}
+
+__attribute__((target("avx2,fma")))
+static inline __m256 q3_eval8_cb0_avx2(__m256 vu, __m256 vim) {
+    const __m256 vc0 = _mm256_set1_ps(-86.0f / 127.0f);
+    const __m256 vc1 = _mm256_set1_ps(-53.0f / 127.0f);
+    const __m256 vc2 = _mm256_set1_ps(-24.0f / 127.0f);
+    const __m256 vc3 = _mm256_setzero_ps();
+    const __m256 vc4 = _mm256_set1_ps( 23.0f / 127.0f);
+    const __m256 vc5 = _mm256_set1_ps( 48.0f / 127.0f);
+    const __m256 vc6 = _mm256_set1_ps( 81.0f / 127.0f);
+    const __m256 vc7 = _mm256_set1_ps(  1.0f);
+
+    const __m256 vt0 = _mm256_set1_ps(-69.5f / 127.0f);
+    const __m256 vt1 = _mm256_set1_ps(-38.5f / 127.0f);
+    const __m256 vt2 = _mm256_set1_ps(-12.0f / 127.0f);
+    const __m256 vt3 = _mm256_set1_ps( 11.5f / 127.0f);
+    const __m256 vt4 = _mm256_set1_ps( 35.5f / 127.0f);
+    const __m256 vt5 = _mm256_set1_ps( 64.5f / 127.0f);
+    const __m256 vt6 = _mm256_set1_ps(104.0f / 127.0f);
+
+    __m256 lo0 = _mm256_blendv_ps(vc0, vc1, _mm256_cmp_ps(vu, vt0, _CMP_GE_OQ));
+    __m256 lo1 = _mm256_blendv_ps(vc2, vc3, _mm256_cmp_ps(vu, vt2, _CMP_GE_OQ));
+    __m256 lo  = _mm256_blendv_ps(lo0, lo1, _mm256_cmp_ps(vu, vt1, _CMP_GE_OQ));
+    __m256 hi0 = _mm256_blendv_ps(vc4, vc5, _mm256_cmp_ps(vu, vt4, _CMP_GE_OQ));
+    __m256 hi1 = _mm256_blendv_ps(vc6, vc7, _mm256_cmp_ps(vu, vt6, _CMP_GE_OQ));
+    __m256 hi  = _mm256_blendv_ps(hi0, hi1, _mm256_cmp_ps(vu, vt5, _CMP_GE_OQ));
+    __m256 q   = _mm256_blendv_ps(lo,  hi,  _mm256_cmp_ps(vu, vt3, _CMP_GE_OQ));
+    __m256 d   = _mm256_sub_ps(vu, q);
+    return _mm256_mul_ps(vim, _mm256_mul_ps(d, d));
+}
+
+__attribute__((target("avx2,fma")))
+static inline __m256 q2_eval8_cb0_avx2(
+    __m256 vu, __m256 vim,
+    __m256 vc0, __m256 vc2,
+    __m256 vt0, __m256 vt1, __m256 vt2) {
+    __m256 lo = _mm256_blendv_ps(vc0, _mm256_setzero_ps(), _mm256_cmp_ps(vu, vt0, _CMP_GE_OQ));
+    __m256 hi = _mm256_blendv_ps(vc2, _mm256_set1_ps(1.0f), _mm256_cmp_ps(vu, vt2, _CMP_GE_OQ));
+    __m256 q  = _mm256_blendv_ps(lo, hi, _mm256_cmp_ps(vu, vt1, _CMP_GE_OQ));
+    __m256 d  = _mm256_sub_ps(vu, q);
+    return _mm256_mul_ps(vim, _mm256_mul_ps(d, d));
+}
+
+__attribute__((target("avx2,fma")))
+static void quantize_q3_8_half_avx2(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+    static const float th0[7] = {
+        -69.5f/127.0f, -38.5f/127.0f, -12.0f/127.0f,  11.5f/127.0f,
+         35.5f/127.0f,  64.5f/127.0f, 104.0f/127.0f
+    };
+    static const float th1[7] = {
+       -104.0f/127.0f, -64.5f/127.0f, -35.5f/127.0f, -11.5f/127.0f,
+         12.0f/127.0f,  38.5f/127.0f,  69.5f/127.0f
+    };
+
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(_mm256_loadu_ps(w + i), vabs_mask));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    const float amax = _mm_cvtss_f32(lo4);
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 8);
+        memset(dst_qs, 0, 48);
+        return;
+    }
+
+    const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.97f / 7.0f));
+    float best_sb_err = 1e38f;
+    uint8_t best_ue = (uint8_t) base_idx;
+    uint8_t best_sc[16] = { 0 };
+
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    float zero_err[16];
+    for (int m = 0; m < 16; ++m) {
+        __m256 vw  = _mm256_loadu_ps(w + m * 8);
+        __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
+        zero_err[m] = qx8_hsum_f32x8(_mm256_mul_ps(vim, _mm256_mul_ps(vw, vw)));
+    }
+
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
+        const int c_idx = base_idx + delta;
+        if (c_idx < 0 || c_idx > 255) continue;
+        const float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = (float) k * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
+        float sb_err = 0.0f;
+        uint8_t cur_sc[16];
+        int pruned = 0;
+
+        for (int m = 0; m < 16; ++m) {
+            const __m256 vw  = _mm256_loadu_ps(w + m * 8);
+            const __m256 vnw = _mm256_xor_ps(vw, vsign);
+            const __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
+            float mb_err = zero_err[m];
+            uint8_t mb_sc = 0u;
+
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = q3_eval8_cb0_avx2(_mm256_mul_ps(vw,  vinv), vim);
+                __m256 env = q3_eval8_cb0_avx2(_mm256_mul_ps(vnw, vinv), vim);
+                float ep, en;
+                qx8_hsum2_f32x8(epv, env, &ep, &en);
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+            sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
+            cur_sc[m] = mb_sc;
+        }
+        if (!pruned && sb_err < best_sb_err) {
+            best_sb_err = sb_err;
+            best_ue = (uint8_t) c_idx;
+            memcpy(best_sc, cur_sc, sizeof(best_sc));
+        }
+    }
+
+    *dst_ue = best_ue;
+    for (int m = 0; m < 8; ++m) {
+        dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
+    }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
+    for (int m = 0; m < 16; ++m) {
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u = 0x6DB6DBu;
+        if (kv != 0) {
+            const float inv = 1.0f / ((float) kv * best_sf);
+            const float * wm = w + m * 8;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 8; ++i) {
+                u |= ((uint32_t) q3_8_level_idx(wm[i] * inv, th)) << (3 * i);
+            }
+        }
+        dst_qs[3 * m + 0] = (uint8_t) (u & 0xFFu);
+        dst_qs[3 * m + 1] = (uint8_t) ((u >> 8) & 0xFFu);
+        dst_qs[3 * m + 2] = (uint8_t) ((u >> 16) & 0xFFu);
+    }
+}
+
+__attribute__((target("avx2,fma")))
+static void quantize_q2_8_half_avx2(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+    static const float th0[3] = { -32.0f/127.0f, 22.0f/127.0f, 85.5f/127.0f };
+    static const float th1[3] = { -85.5f/127.0f, -22.0f/127.0f, 32.0f/127.0f };
+    static const float e2m1[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
+
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(_mm256_loadu_ps(w + i), vabs_mask));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    const float amax = _mm_cvtss_f32(lo4);
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 8);
+        memset(dst_qs, 0, 32);
+        return;
+    }
+
+    const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.95f / 6.0f));
+    float best_sb_err = 1e38f;
+    uint8_t best_ue = (uint8_t) base_idx;
+    uint8_t best_sc[16] = { 0 };
+
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    const __m256 vc0 = _mm256_set1_ps(-64.0f / 127.0f);
+    const __m256 vc2 = _mm256_set1_ps( 44.0f / 127.0f);
+    const __m256 vt0 = _mm256_set1_ps(-32.0f / 127.0f);
+    const __m256 vt1 = _mm256_set1_ps( 22.0f / 127.0f);
+    const __m256 vt2 = _mm256_set1_ps( 85.5f / 127.0f);
+
+    float zero_err[16];
+    for (int m = 0; m < 16; ++m) {
+        __m256 vw  = _mm256_loadu_ps(w + m * 8);
+        __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
+        zero_err[m] = qx8_hsum_f32x8(_mm256_mul_ps(vim, _mm256_mul_ps(vw, vw)));
+    }
+
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
+        const int c_idx = base_idx + delta;
+        if (c_idx < 0 || c_idx > 255) continue;
+        const float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = e2m1[k] * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
+        float sb_err = 0.0f;
+        uint8_t cur_sc[16];
+        int pruned = 0;
+
+        for (int m = 0; m < 16; ++m) {
+            const __m256 vw  = _mm256_loadu_ps(w + m * 8);
+            const __m256 vnw = _mm256_xor_ps(vw, vsign);
+            const __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
+            float mb_err = zero_err[m];
+            uint8_t mb_sc = 0u;
+
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = q2_eval8_cb0_avx2(_mm256_mul_ps(vw,  vinv), vim, vc0, vc2, vt0, vt1, vt2);
+                __m256 env = q2_eval8_cb0_avx2(_mm256_mul_ps(vnw, vinv), vim, vc0, vc2, vt0, vt1, vt2);
+                float ep, en;
+                qx8_hsum2_f32x8(epv, env, &ep, &en);
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+            sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
+            cur_sc[m] = mb_sc;
+        }
+        if (!pruned && sb_err < best_sb_err) {
+            best_sb_err = sb_err;
+            best_ue = (uint8_t) c_idx;
+            memcpy(best_sc, cur_sc, sizeof(best_sc));
+        }
+    }
+
+    *dst_ue = best_ue;
+    for (int m = 0; m < 8; ++m) {
+        dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
+    }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
+    for (int m = 0; m < 16; ++m) {
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint16_t u = 0x5555u;
+        if (kv != 0) {
+            const float inv = 1.0f / (e2m1[kv] * best_sf);
+            const float * wm = w + m * 8;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 8; ++i) {
+                float v = wm[i] * inv;
+                int q = (v >= th[0]) + (v >= th[1]) + (v >= th[2]);
+                u |= (uint16_t) (((uint32_t) q) << (2 * i));
+            }
+        }
+        dst_qs[2 * m + 0] = (uint8_t) (u & 0xFFu);
+        dst_qs[2 * m + 1] = (uint8_t) ((u >> 8) & 0xFFu);
+    }
+}
+
+__attribute__((target("avx2,fma")))
+static void quantize_q2_16_half_avx2(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+    static const float th0[3] = {
+        0.5f * (-79.0f/127.0f + 0.0f),
+        0.5f * (0.0f + 53.0f/127.0f),
+        0.5f * (53.0f/127.0f + 1.0f),
+    };
+    static const float th1[3] = {
+        0.5f * (-1.0f - 53.0f/127.0f),
+        0.5f * (-53.0f/127.0f + 0.0f),
+        0.5f * (0.0f + 79.0f/127.0f),
+    };
+    static const float e2m1[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
+
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    __m256 vsum2 = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        __m256 vw = _mm256_loadu_ps(w + i);
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(vw, vabs_mask));
+        vsum2 = _mm256_fmadd_ps(vw, vw, vsum2);
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    const float amax = _mm_cvtss_f32(lo4);
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 4);
+        memset(dst_qs, 0, 32);
+        return;
+    }
+
+    float iw_buf[128];
+    const float sigma2 = 2.0f * qx8_hsum_f32x8(vsum2) * (1.0f / 128.0f);
+    if (imp) {
+        const __m256 vsig = _mm256_set1_ps(sigma2);
+        for (int i = 0; i < 128; i += 8) {
+            __m256 vw = _mm256_loadu_ps(w + i);
+            __m256 vi = _mm256_loadu_ps(imp + i);
+            __m256 vr = _mm256_sqrt_ps(_mm256_fmadd_ps(vw, vw, vsig));
+            _mm256_storeu_ps(iw_buf + i, _mm256_mul_ps(vi, vr));
+        }
+    }
+
+    const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.95f / 6.0f));
+    float best_sb_err = 1e38f;
+    uint8_t best_ue = (uint8_t) base_idx;
+    uint8_t best_sc[8] = { 0 };
+
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    const __m256 vc0 = _mm256_set1_ps(-79.0f / 127.0f);
+    const __m256 vc2 = _mm256_set1_ps( 53.0f / 127.0f);
+    const __m256 vt0 = _mm256_set1_ps(0.5f * (-79.0f / 127.0f));
+    const __m256 vt1 = _mm256_set1_ps(0.5f * ( 53.0f / 127.0f));
+    const __m256 vt2 = _mm256_set1_ps(0.5f * ( 53.0f / 127.0f + 1.0f));
+
+    float zero_err[8];
+    for (int m = 0; m < 8; ++m) {
+        __m256 vw0 = _mm256_loadu_ps(w + m * 16 + 0);
+        __m256 vw1 = _mm256_loadu_ps(w + m * 16 + 8);
+        __m256 vi0 = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 0) : vones;
+        __m256 vi1 = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 8) : vones;
+        __m256 e0 = _mm256_fmadd_ps(vi1, _mm256_mul_ps(vw1, vw1), _mm256_mul_ps(vi0, _mm256_mul_ps(vw0, vw0)));
+        zero_err[m] = qx8_hsum_f32x8(e0);
+    }
+
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
+        const int c_idx = base_idx + delta;
+        if (c_idx < 0 || c_idx > 255) continue;
+        const float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = e2m1[k] * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
+        float sb_err = 0.0f;
+        uint8_t cur_sc[8];
+        int pruned = 0;
+
+        for (int m = 0; m < 8; ++m) {
+            const __m256 vw0  = _mm256_loadu_ps(w + m * 16 + 0);
+            const __m256 vw1  = _mm256_loadu_ps(w + m * 16 + 8);
+            const __m256 vnw0 = _mm256_xor_ps(vw0, vsign);
+            const __m256 vnw1 = _mm256_xor_ps(vw1, vsign);
+            const __m256 vi0  = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 0) : vones;
+            const __m256 vi1  = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 8) : vones;
+            float mb_err = zero_err[m];
+            uint8_t mb_sc = 0u;
+
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = _mm256_add_ps(
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vw0, vinv), vi0, vc0, vc2, vt0, vt1, vt2),
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vw1, vinv), vi1, vc0, vc2, vt0, vt1, vt2));
+                __m256 env = _mm256_add_ps(
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vnw0, vinv), vi0, vc0, vc2, vt0, vt1, vt2),
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vnw1, vinv), vi1, vc0, vc2, vt0, vt1, vt2));
+                float ep, en;
+                qx8_hsum2_f32x8(epv, env, &ep, &en);
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+            sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
+            cur_sc[m] = mb_sc;
+        }
+        if (!pruned && sb_err < best_sb_err) {
+            best_sb_err = sb_err;
+            best_ue = (uint8_t) c_idx;
+            memcpy(best_sc, cur_sc, sizeof(best_sc));
+        }
+    }
+
+    *dst_ue = best_ue;
+    for (int m = 0; m < 4; ++m) {
+        dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
+    }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
+    for (int m = 0; m < 8; ++m) {
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u = 0x55555555u;
+        if (kv != 0) {
+            const float inv = 1.0f / (e2m1[kv] * best_sf);
+            const float * wm = w + m * 16;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 16; ++i) {
+                float v = wm[i] * inv;
+                int q = (v >= th[0]) + (v >= th[1]) + (v >= th[2]);
+                u |= ((uint32_t) q) << (2 * i);
+            }
+        }
+        dst_qs[4 * m + 0] = (uint8_t) (u & 0xFFu);
+        dst_qs[4 * m + 1] = (uint8_t) ((u >>  8) & 0xFFu);
+        dst_qs[4 * m + 2] = (uint8_t) ((u >> 16) & 0xFFu);
+        dst_qs[4 * m + 3] = (uint8_t) ((u >> 24) & 0xFFu);
+    }
+}
+
+__attribute__((target("avx2,fma")))
+static void quantize_q3_16_half_avx2(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+    static const float th0[7] = {
+        -69.5f/127.0f, -38.5f/127.0f, -12.0f/127.0f,  11.5f/127.0f,
+         35.5f/127.0f,  64.5f/127.0f, 104.0f/127.0f
+    };
+    static const float th1[7] = {
+       -104.0f/127.0f, -64.5f/127.0f, -35.5f/127.0f, -11.5f/127.0f,
+         12.0f/127.0f,  38.5f/127.0f,  69.5f/127.0f
+    };
+
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(_mm256_loadu_ps(w + i), vabs_mask));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    const float amax = _mm_cvtss_f32(lo4);
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 4);
+        memset(dst_qs, 0, 48);
+        return;
+    }
+
+    const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.97f / 7.0f));
+    float best_sb_err = 1e38f;
+    uint8_t best_ue = (uint8_t) base_idx;
+    uint8_t best_sc[8] = { 0 };
+
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    float zero_err[8];
+    for (int m = 0; m < 8; ++m) {
+        __m256 vw0 = _mm256_loadu_ps(w + m * 16 + 0);
+        __m256 vw1 = _mm256_loadu_ps(w + m * 16 + 8);
+        __m256 vi0 = imp ? _mm256_loadu_ps(imp + m * 16 + 0) : vones;
+        __m256 vi1 = imp ? _mm256_loadu_ps(imp + m * 16 + 8) : vones;
+        __m256 e0 = _mm256_fmadd_ps(vi1, _mm256_mul_ps(vw1, vw1), _mm256_mul_ps(vi0, _mm256_mul_ps(vw0, vw0)));
+        zero_err[m] = qx8_hsum_f32x8(e0);
+    }
+
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
+        const int c_idx = base_idx + delta;
+        if (c_idx < 0 || c_idx > 255) continue;
+        const float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = (float) k * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
+        float sb_err = 0.0f;
+        uint8_t cur_sc[8];
+        int pruned = 0;
+
+        for (int m = 0; m < 8; ++m) {
+            const __m256 vw0  = _mm256_loadu_ps(w + m * 16 + 0);
+            const __m256 vw1  = _mm256_loadu_ps(w + m * 16 + 8);
+            const __m256 vnw0 = _mm256_xor_ps(vw0, vsign);
+            const __m256 vnw1 = _mm256_xor_ps(vw1, vsign);
+            const __m256 vi0  = imp ? _mm256_loadu_ps(imp + m * 16 + 0) : vones;
+            const __m256 vi1  = imp ? _mm256_loadu_ps(imp + m * 16 + 8) : vones;
+            float mb_err = zero_err[m];
+            uint8_t mb_sc = 0u;
+
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = _mm256_add_ps(
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vw0, vinv), vi0),
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vw1, vinv), vi1));
+                __m256 env = _mm256_add_ps(
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vnw0, vinv), vi0),
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vnw1, vinv), vi1));
+                float ep, en;
+                qx8_hsum2_f32x8(epv, env, &ep, &en);
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+            sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
+            cur_sc[m] = mb_sc;
+        }
+        if (!pruned && sb_err < best_sb_err) {
+            best_sb_err = sb_err;
+            best_ue = (uint8_t) c_idx;
+            memcpy(best_sc, cur_sc, sizeof(best_sc));
+        }
+    }
+
+    *dst_ue = best_ue;
+    for (int m = 0; m < 4; ++m) {
+        dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
+    }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
+    for (int m = 0; m < 8; ++m) {
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u0 = 0x6DB6DBu, u1 = 0x6DB6DBu;
+        if (kv != 0) {
+            const float inv = 1.0f / ((float) kv * best_sf);
+            const float * wm = w + m * 16;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u0 = 0u; u1 = 0u;
+            for (int i = 0; i < 8; ++i) {
+                u0 |= ((uint32_t) q3_8_level_idx(wm[0 + i] * inv, th)) << (3 * i);
+                u1 |= ((uint32_t) q3_8_level_idx(wm[8 + i] * inv, th)) << (3 * i);
+            }
+        }
+        uint8_t * q0 = dst_qs + (2 * m + 0) * 3;
+        q0[0] = (uint8_t) (u0 & 0xFFu);
+        q0[1] = (uint8_t) ((u0 >>  8) & 0xFFu);
+        q0[2] = (uint8_t) ((u0 >> 16) & 0xFFu);
+        uint8_t * q1 = dst_qs + (2 * m + 1) * 3;
+        q1[0] = (uint8_t) (u1 & 0xFFu);
+        q1[1] = (uint8_t) ((u1 >>  8) & 0xFFu);
+        q1[2] = (uint8_t) ((u1 >> 16) & 0xFFu);
+    }
+}
+#endif
+
 static void quantize_q3_8_half(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+#if defined(GGML_Q38_HAS_AVX2_DISPATCH)
+    if (qx8_cpu_has_avx2_fma()) {
+        quantize_q3_8_half_avx2(w, imp, dst_ue, dst_sc, dst_qs, sf_radius);
+        return;
+    }
+#endif
     static const float cb0[8] = {
         -86.0f/127.0f, -53.0f/127.0f, -24.0f/127.0f, 0.0f,
          23.0f/127.0f,  48.0f/127.0f,  81.0f/127.0f, 1.0f
@@ -5936,9 +6519,8 @@ static void quantize_q3_8_half(const float * GGML_RESTRICT w, const float * GGML
 
     int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.97f / 7.0f));
     float best_sb_err = 1e38f;
-    uint8_t best_ue = 0;
+    uint8_t best_ue = (uint8_t) base_idx;
     uint8_t best_sc[16] = { 0 };
-    uint32_t best_u24[16] = { 0 };
 
     float zero_err[16];
     for (int m = 0; m < 16; ++m) {
@@ -5952,52 +6534,52 @@ static void quantize_q3_8_half(const float * GGML_RESTRICT w, const float * GGML
         zero_err[m] = e0;
     }
 
-    for (int delta = -sf_radius; delta <= sf_radius; ++delta) {
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
         int c_idx = base_idx + delta;
         if (c_idx < 0 || c_idx > 255) continue;
         float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = (float) k * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
         float sb_err = 0.0f;
         uint8_t cur_sc[16];
-        uint32_t cur_u24[16];
+        int pruned = 0;
 
         for (int m = 0; m < 16; ++m) {
             const float * wm = w + m * 8;
             const float * im = imp ? (imp + m * 8) : NULL;
             float mb_err = zero_err[m];
             uint8_t mb_sc = 0u;
-            uint32_t mb_u24 = 0x6DB6DBu; // 8 x idx 3 (0.0 in cb0)
-
             for (int k = 1; k < 8; ++k) {
-                float s = (float) k * sf;
-                if (s <= 1e-12f) continue;
-                float inv_s = 1.0f / s;
+                if (inv_s[k] == 0.0f) continue;
+                const float inv = inv_s[k];
                 float ep = 0.0f, en = 0.0f;
-                uint32_t up = 0u, un = 0u;
                 for (int i = 0; i < 8; ++i) {
                     float wi = im ? im[i] : 1.0f;
-                    float u = wm[i] * inv_s;
-                    int qp = q3_8_level_idx(u, th0);
-                    float dp = wm[i] - cb0[qp] * s;
+                    float u  = wm[i] * inv;
+                    float dp = u - cb0[q3_8_level_idx(u, th0)];
+                    float dn = u - cb1[q3_8_level_idx(u, th1)];
                     ep += wi * dp * dp;
-                    up |= ((uint32_t) qp) << (3 * i);
-
-                    int qn = q3_8_level_idx(u, th1);
-                    float dn = wm[i] - cb1[qn] * s;
                     en += wi * dn * dn;
-                    un |= ((uint32_t) qn) << (3 * i);
                 }
-                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k;        mb_u24 = up; }
-                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k);  mb_u24 = un; }
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
             }
             sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
             cur_sc[m] = mb_sc;
-            cur_u24[m] = mb_u24;
         }
-        if (sb_err < best_sb_err) {
+        if (!pruned && sb_err < best_sb_err) {
             best_sb_err = sb_err;
             best_ue = (uint8_t) c_idx;
             memcpy(best_sc, cur_sc, sizeof(best_sc));
-            memcpy(best_u24, cur_u24, sizeof(best_u24));
         }
     }
 
@@ -6005,8 +6587,20 @@ static void quantize_q3_8_half(const float * GGML_RESTRICT w, const float * GGML
     for (int m = 0; m < 8; ++m) {
         dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
     }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
     for (int m = 0; m < 16; ++m) {
-        uint32_t u = best_u24[m];
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u = 0x6DB6DBu;
+        if (kv != 0) {
+            const float inv = 1.0f / ((float) kv * best_sf);
+            const float * wm = w + m * 8;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 8; ++i) {
+                u |= ((uint32_t) q3_8_level_idx(wm[i] * inv, th)) << (3 * i);
+            }
+        }
         dst_qs[3 * m + 0] = (uint8_t) (u & 0xFFu);
         dst_qs[3 * m + 1] = (uint8_t) ((u >> 8) & 0xFFu);
         dst_qs[3 * m + 2] = (uint8_t) ((u >> 16) & 0xFFu);
@@ -6085,6 +6679,12 @@ size_t quantize_q3_8(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, 
 }
 
 static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, uint8_t * GGML_RESTRICT dst_ue, uint8_t * GGML_RESTRICT dst_sc, uint8_t * GGML_RESTRICT dst_qs, int sf_radius) {
+#if defined(GGML_Q38_HAS_AVX2_DISPATCH)
+    if (qx8_cpu_has_avx2_fma()) {
+        quantize_q2_8_half_avx2(w, imp, dst_ue, dst_sc, dst_qs, sf_radius);
+        return;
+    }
+#endif
     static const float cb0[4] = { -64.0f/127.0f, 0.0f, 44.0f/127.0f, 1.0f };
     static const float cb1[4] = { -1.0f, -44.0f/127.0f, 0.0f, 64.0f/127.0f };
     static const float th0[3] = { -32.0f/127.0f, 22.0f/127.0f, 85.5f/127.0f };
@@ -6092,10 +6692,22 @@ static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML
     static const float e2m1[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
 
     float amax = 0.0f;
+#if defined(__AVX2__)
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(_mm256_loadu_ps(w + i), vabs_mask));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    amax = _mm_cvtss_f32(lo4);
+#else
     for (int i = 0; i < 128; ++i) {
         float a = fabsf(w[i]);
         if (a > amax) amax = a;
     }
+#endif
     if (amax <= 1e-12f) {
         *dst_ue = 0;
         memset(dst_sc, 0, 8);
@@ -6105,11 +6717,24 @@ static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML
 
     int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.95f / 6.0f));
     float best_sb_err = 1e38f;
-    uint8_t best_ue = 0;
+    uint8_t best_ue = (uint8_t) base_idx;
     uint8_t best_sc[16] = { 0 };
-    uint16_t best_u16[16] = { 0 };
 
     float zero_err[16];
+#if defined(__AVX2__)
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    const __m256 vc0 = _mm256_set1_ps(-64.0f / 127.0f);
+    const __m256 vc2 = _mm256_set1_ps( 44.0f / 127.0f);
+    const __m256 vt0 = _mm256_set1_ps(-32.0f / 127.0f);
+    const __m256 vt1 = _mm256_set1_ps( 22.0f / 127.0f);
+    const __m256 vt2 = _mm256_set1_ps( 85.5f / 127.0f);
+    for (int m = 0; m < 16; ++m) {
+        __m256 vw  = _mm256_loadu_ps(w + m * 8);
+        __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
+        zero_err[m] = qx8_hsum_f32x8(_mm256_mul_ps(vim, _mm256_mul_ps(vw, vw)));
+    }
+#else
     for (int m = 0; m < 16; ++m) {
         const float * wm = w + m * 8;
         const float * im = imp ? (imp + m * 8) : NULL;
@@ -6120,53 +6745,71 @@ static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML
         }
         zero_err[m] = e0;
     }
+#endif
 
-    for (int delta = -sf_radius; delta <= sf_radius; ++delta) {
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
         int c_idx = base_idx + delta;
         if (c_idx < 0 || c_idx > 255) continue;
         float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = e2m1[k] * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
         float sb_err = 0.0f;
         uint8_t cur_sc[16];
-        uint16_t cur_u16[16];
+        int pruned = 0;
 
         for (int m = 0; m < 16; ++m) {
             const float * wm = w + m * 8;
-            const float * im = imp ? (imp + m * 8) : NULL;
             float mb_err = zero_err[m];
             uint8_t mb_sc = 0u;
-            uint16_t mb_u16 = 0x5555u; // 8 x idx 1 (0.0 in cb0)
 
+#if defined(__AVX2__)
+            const __m256 vw  = _mm256_loadu_ps(wm);
+            const __m256 vnw = _mm256_xor_ps(vw, vsign);
+            const __m256 vim = imp ? _mm256_loadu_ps(imp + m * 8) : vones;
             for (int k = 1; k < 8; ++k) {
-                float s = e2m1[k] * sf;
-                if (s <= 1e-12f) continue;
-                float inv_s = 1.0f / s;
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                const float ep = qx8_hsum_f32x8(q2_eval8_cb0_avx2(_mm256_mul_ps(vw,  vinv), vim, vc0, vc2, vt0, vt1, vt2)) * s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                const float en = qx8_hsum_f32x8(q2_eval8_cb0_avx2(_mm256_mul_ps(vnw, vinv), vim, vc0, vc2, vt0, vt1, vt2)) * s2[k];
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+#else
+            const float * im = imp ? (imp + m * 8) : NULL;
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const float inv = inv_s[k];
                 float ep = 0.0f, en = 0.0f;
-                uint16_t up = 0u, un = 0u;
                 for (int i = 0; i < 8; ++i) {
                     float wi = im ? im[i] : 1.0f;
-                    float u = wm[i] * inv_s;
+                    float u  = wm[i] * inv;
                     int qp = (u >= th0[0]) + (u >= th0[1]) + (u >= th0[2]);
-                    float dp = wm[i] - cb0[qp] * s;
-                    ep += wi * dp * dp;
-                    up |= (uint16_t) (((uint32_t) qp) << (2 * i));
-
                     int qn = (u >= th1[0]) + (u >= th1[1]) + (u >= th1[2]);
-                    float dn = wm[i] - cb1[qn] * s;
+                    float dp = u - cb0[qp];
+                    float dn = u - cb1[qn];
+                    ep += wi * dp * dp;
                     en += wi * dn * dn;
-                    un |= (uint16_t) (((uint32_t) qn) << (2 * i));
                 }
-                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k;        mb_u16 = up; }
-                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k);  mb_u16 = un; }
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
             }
+#endif
             sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
             cur_sc[m] = mb_sc;
-            cur_u16[m] = mb_u16;
         }
-        if (sb_err < best_sb_err) {
+        if (!pruned && sb_err < best_sb_err) {
             best_sb_err = sb_err;
             best_ue = (uint8_t) c_idx;
             memcpy(best_sc, cur_sc, sizeof(best_sc));
-            memcpy(best_u16, cur_u16, sizeof(best_u16));
         }
     }
 
@@ -6174,8 +6817,22 @@ static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML
     for (int m = 0; m < 8; ++m) {
         dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
     }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
     for (int m = 0; m < 16; ++m) {
-        uint16_t u = best_u16[m];
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint16_t u = 0x5555u; // 8 x idx 1 (0.0 in cb0)
+        if (kv != 0) {
+            const float inv = 1.0f / (e2m1[kv] * best_sf);
+            const float * wm = w + m * 8;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 8; ++i) {
+                float v = wm[i] * inv;
+                int q = (v >= th[0]) + (v >= th[1]) + (v >= th[2]);
+                u |= (uint16_t) (((uint32_t) q) << (2 * i));
+            }
+        }
         dst_qs[2 * m + 0] = (uint8_t) (u & 0xFFu);
         dst_qs[2 * m + 1] = (uint8_t) ((u >> 8) & 0xFFu);
     }
@@ -6261,6 +6918,12 @@ static void quantize_q2_16_half(
     uint8_t * GGML_RESTRICT dst_sc,
     uint8_t * GGML_RESTRICT dst_qs,
     int sf_radius) {
+#if defined(GGML_Q38_HAS_AVX2_DISPATCH)
+    if (qx8_cpu_has_avx2_fma()) {
+        quantize_q2_16_half_avx2(w, imp, dst_ue, dst_sc, dst_qs, sf_radius);
+        return;
+    }
+#endif
 
     static const float cb0[4] = { -79.0f/127.0f, 0.0f, 53.0f/127.0f, 1.0f };
     static const float cb1[4] = { -1.0f, -53.0f/127.0f, 0.0f, 79.0f/127.0f };
@@ -6278,11 +6941,27 @@ static void quantize_q2_16_half(
 
     float amax = 0.0f;
     float sumx2 = 0.0f;
+#if defined(__AVX2__)
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    __m256 vsum2 = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        __m256 vw = _mm256_loadu_ps(w + i);
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(vw, vabs_mask));
+        vsum2 = _mm256_add_ps(vsum2, _mm256_mul_ps(vw, vw));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    amax = _mm_cvtss_f32(lo4);
+    sumx2 = qx8_hsum_f32x8(vsum2);
+#else
     for (int i = 0; i < 128; ++i) {
         float a = fabsf(w[i]);
         if (a > amax) amax = a;
         sumx2 += w[i] * w[i];
     }
+#endif
     if (amax <= 1e-12f) {
         *dst_ue = 0;
         memset(dst_sc, 0, 4);
@@ -6293,18 +6972,46 @@ static void quantize_q2_16_half(
     float iw_buf[128];
     const float sigma2 = 2.0f * sumx2 * (1.0f / 128.0f);
     if (imp) {
+#if defined(__AVX2__)
+        const __m256 vsig = _mm256_set1_ps(sigma2);
+        for (int i = 0; i < 128; i += 8) {
+            __m256 vw = _mm256_loadu_ps(w + i);
+            __m256 vi = _mm256_loadu_ps(imp + i);
+            __m256 vr = _mm256_sqrt_ps(_mm256_add_ps(vsig, _mm256_mul_ps(vw, vw)));
+            _mm256_storeu_ps(iw_buf + i, _mm256_mul_ps(vi, vr));
+        }
+#else
         for (int i = 0; i < 128; ++i) {
             iw_buf[i] = imp[i] * sqrtf(sigma2 + w[i] * w[i]);
         }
+#endif
     }
 
     const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.95f / 6.0f));
     float best_sb_err = 1e38f;
     uint8_t best_ue = (uint8_t) base_idx;
     uint8_t best_sc[8] = { 0 };
-    uint32_t best_u32[8] = { 0 };
 
     float zero_err[8];
+#if defined(__AVX2__)
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    const __m256 vc0 = _mm256_set1_ps(-79.0f / 127.0f);
+    const __m256 vc2 = _mm256_set1_ps( 53.0f / 127.0f);
+    const __m256 vt0 = _mm256_set1_ps(0.5f * (-79.0f / 127.0f));
+    const __m256 vt1 = _mm256_set1_ps(0.5f * ( 53.0f / 127.0f));
+    const __m256 vt2 = _mm256_set1_ps(0.5f * ( 53.0f / 127.0f + 1.0f));
+    for (int m = 0; m < 8; ++m) {
+        __m256 vw0 = _mm256_loadu_ps(w + m * 16 + 0);
+        __m256 vw1 = _mm256_loadu_ps(w + m * 16 + 8);
+        __m256 vi0 = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 0) : vones;
+        __m256 vi1 = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 8) : vones;
+        __m256 e0 = _mm256_add_ps(
+            _mm256_mul_ps(vi0, _mm256_mul_ps(vw0, vw0)),
+            _mm256_mul_ps(vi1, _mm256_mul_ps(vw1, vw1)));
+        zero_err[m] = qx8_hsum_f32x8(e0);
+    }
+#else
     for (int m = 0; m < 8; ++m) {
         const float * wm = w + m * 16;
         const float * im = imp ? (iw_buf + m * 16) : NULL;
@@ -6315,53 +7022,80 @@ static void quantize_q2_16_half(
         }
         zero_err[m] = e0;
     }
+#endif
 
-    for (int delta = -sf_radius; delta <= sf_radius; ++delta) {
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
         int c_idx = base_idx + delta;
         if (c_idx < 0 || c_idx > 255) continue;
         float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = e2m1[k] * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
         float sb_err = 0.0f;
         uint8_t cur_sc[8];
-        uint32_t cur_u32[8];
+        int pruned = 0;
 
         for (int m = 0; m < 8; ++m) {
             const float * wm = w + m * 16;
-            const float * im = imp ? (iw_buf + m * 16) : NULL;
             float mb_err = zero_err[m];
             uint8_t mb_sc = 0u;
-            uint32_t mb_u32 = 0x55555555u; // 16 x idx 1 (0.0 in cb0)
 
+#if defined(__AVX2__)
+            const __m256 vw0  = _mm256_loadu_ps(wm + 0);
+            const __m256 vw1  = _mm256_loadu_ps(wm + 8);
+            const __m256 vnw0 = _mm256_xor_ps(vw0, vsign);
+            const __m256 vnw1 = _mm256_xor_ps(vw1, vsign);
+            const __m256 vi0  = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 0) : vones;
+            const __m256 vi1  = imp ? _mm256_loadu_ps(iw_buf + m * 16 + 8) : vones;
             for (int k = 1; k < 8; ++k) {
-                float s = e2m1[k] * sf;
-                if (s <= 1e-12f) continue;
-                float inv_s = 1.0f / s;
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = _mm256_add_ps(
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vw0, vinv), vi0, vc0, vc2, vt0, vt1, vt2),
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vw1, vinv), vi1, vc0, vc2, vt0, vt1, vt2));
+                const float ep = qx8_hsum_f32x8(epv) * s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                __m256 env = _mm256_add_ps(
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vnw0, vinv), vi0, vc0, vc2, vt0, vt1, vt2),
+                    q2_eval8_cb0_avx2(_mm256_mul_ps(vnw1, vinv), vi1, vc0, vc2, vt0, vt1, vt2));
+                const float en = qx8_hsum_f32x8(env) * s2[k];
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+#else
+            const float * im = imp ? (iw_buf + m * 16) : NULL;
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const float inv = inv_s[k];
                 float ep = 0.0f, en = 0.0f;
-                uint32_t up = 0u, un = 0u;
                 for (int i = 0; i < 16; ++i) {
                     float wi = im ? im[i] : 1.0f;
-                    float u = wm[i] * inv_s;
+                    float u  = wm[i] * inv;
                     int qp = (u >= th0[0]) + (u >= th0[1]) + (u >= th0[2]);
-                    float dp = wm[i] - cb0[qp] * s;
-                    ep += wi * dp * dp;
-                    up |= ((uint32_t) qp) << (2 * i);
-
                     int qn = (u >= th1[0]) + (u >= th1[1]) + (u >= th1[2]);
-                    float dn = wm[i] - cb1[qn] * s;
+                    float dp = u - cb0[qp];
+                    float dn = u - cb1[qn];
+                    ep += wi * dp * dp;
                     en += wi * dn * dn;
-                    un |= ((uint32_t) qn) << (2 * i);
                 }
-                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k;        mb_u32 = up; }
-                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k);  mb_u32 = un; }
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
             }
+#endif
             sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
             cur_sc[m] = mb_sc;
-            cur_u32[m] = mb_u32;
         }
-        if (sb_err < best_sb_err) {
+        if (!pruned && sb_err < best_sb_err) {
             best_sb_err = sb_err;
             best_ue = (uint8_t) c_idx;
             memcpy(best_sc, cur_sc, sizeof(best_sc));
-            memcpy(best_u32, cur_u32, sizeof(best_u32));
         }
     }
 
@@ -6369,8 +7103,22 @@ static void quantize_q2_16_half(
     for (int m = 0; m < 4; ++m) {
         dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
     }
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
     for (int m = 0; m < 8; ++m) {
-        uint32_t u = best_u32[m];
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u = 0x55555555u; // 16 x idx 1 (0.0 in cb0)
+        if (kv != 0) {
+            const float inv = 1.0f / (e2m1[kv] * best_sf);
+            const float * wm = w + m * 16;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u = 0u;
+            for (int i = 0; i < 16; ++i) {
+                float v = wm[i] * inv;
+                int q = (v >= th[0]) + (v >= th[1]) + (v >= th[2]);
+                u |= ((uint32_t) q) << (2 * i);
+            }
+        }
         dst_qs[4 * m + 0] = (uint8_t) (u & 0xFFu);
         dst_qs[4 * m + 1] = (uint8_t) ((u >>  8) & 0xFFu);
         dst_qs[4 * m + 2] = (uint8_t) ((u >> 16) & 0xFFu);
@@ -6457,6 +7205,12 @@ static void quantize_q3_16_half(
     uint8_t * GGML_RESTRICT dst_sc,
     uint8_t * GGML_RESTRICT dst_qs,
     int sf_radius) {
+#if defined(GGML_Q38_HAS_AVX2_DISPATCH)
+    if (qx8_cpu_has_avx2_fma()) {
+        quantize_q3_16_half_avx2(w, imp, dst_ue, dst_sc, dst_qs, sf_radius);
+        return;
+    }
+#endif
 
     static const float cb0[8] = {
         -86.0f/127.0f, -53.0f/127.0f, -24.0f/127.0f, 0.0f,
@@ -6486,10 +7240,22 @@ static void quantize_q3_16_half(
     };
 
     float amax = 0.0f;
+#if defined(__AVX2__)
+    const __m256 vabs_mask = _mm256_castsi256_ps(_mm256_set1_epi32(0x7FFFFFFF));
+    __m256 vamax = _mm256_setzero_ps();
+    for (int i = 0; i < 128; i += 8) {
+        vamax = _mm256_max_ps(vamax, _mm256_and_ps(_mm256_loadu_ps(w + i), vabs_mask));
+    }
+    __m128 lo4 = _mm_max_ps(_mm256_castps256_ps128(vamax), _mm256_extractf128_ps(vamax, 1));
+    lo4 = _mm_max_ps(lo4, _mm_movehl_ps(lo4, lo4));
+    lo4 = _mm_max_ss(lo4, _mm_shuffle_ps(lo4, lo4, 1));
+    amax = _mm_cvtss_f32(lo4);
+#else
     for (int i = 0; i < 128; ++i) {
         float a = fabsf(w[i]);
         if (a > amax) amax = a;
     }
+#endif
     if (amax <= 1e-12f) {
         *dst_ue = 0;
         memset(dst_sc, 0, 4);
@@ -6501,9 +7267,22 @@ static void quantize_q3_16_half(
     float best_sb_err = 1e38f;
     uint8_t best_ue = (uint8_t) base_idx;
     uint8_t best_sc[8] = { 0 };
-    uint32_t best_u24[16] = { 0 };
 
     float zero_err[8];
+#if defined(__AVX2__)
+    const __m256 vones = _mm256_set1_ps(1.0f);
+    const __m256 vsign = _mm256_set1_ps(-0.0f);
+    for (int m = 0; m < 8; ++m) {
+        __m256 vw0 = _mm256_loadu_ps(w + m * 16 + 0);
+        __m256 vw1 = _mm256_loadu_ps(w + m * 16 + 8);
+        __m256 vi0 = imp ? _mm256_loadu_ps(imp + m * 16 + 0) : vones;
+        __m256 vi1 = imp ? _mm256_loadu_ps(imp + m * 16 + 8) : vones;
+        __m256 e0 = _mm256_add_ps(
+            _mm256_mul_ps(vi0, _mm256_mul_ps(vw0, vw0)),
+            _mm256_mul_ps(vi1, _mm256_mul_ps(vw1, vw1)));
+        zero_err[m] = qx8_hsum_f32x8(e0);
+    }
+#else
     for (int m = 0; m < 8; ++m) {
         const float * wm = w + m * 16;
         const float * im = imp ? (imp + m * 16) : NULL;
@@ -6514,68 +7293,78 @@ static void quantize_q3_16_half(
         }
         zero_err[m] = e0;
     }
+#endif
 
-    for (int delta = -sf_radius; delta <= sf_radius; ++delta) {
+    const int n_deltas = 2 * sf_radius + 1;
+    for (int di = 0; di < n_deltas; ++di) {
+        const int delta = (di == 0) ? 0 : ((di & 1) ? -((di + 1) >> 1) : (di >> 1));
         int c_idx = base_idx + delta;
         if (c_idx < 0 || c_idx > 255) continue;
         float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float inv_s[8], s2[8];
+        for (int k = 1; k < 8; ++k) {
+            float s = (float) k * sf;
+            inv_s[k] = (s > 1e-12f) ? (1.0f / s) : 0.0f;
+            s2[k]    = s * s;
+        }
         float sb_err = 0.0f;
         uint8_t cur_sc[8];
-        uint32_t cur_u24[16];
+        int pruned = 0;
 
         for (int m = 0; m < 8; ++m) {
             const float * wm = w + m * 16;
-            const float * im = imp ? (imp + m * 16) : NULL;
             float mb_err = zero_err[m];
             uint8_t mb_sc = 0u;
-            uint32_t mb_u0 = 0x6DB6DBu; // 8 x idx 3 (0.0 in cb0)
-            uint32_t mb_u1 = 0x6DB6DBu;
 
+#if defined(__AVX2__)
+            const __m256 vw0  = _mm256_loadu_ps(wm + 0);
+            const __m256 vw1  = _mm256_loadu_ps(wm + 8);
+            const __m256 vnw0 = _mm256_xor_ps(vw0, vsign);
+            const __m256 vnw1 = _mm256_xor_ps(vw1, vsign);
+            const __m256 vi0  = imp ? _mm256_loadu_ps(imp + m * 16 + 0) : vones;
+            const __m256 vi1  = imp ? _mm256_loadu_ps(imp + m * 16 + 8) : vones;
             for (int k = 1; k < 8; ++k) {
-                float s = (float) k * sf;
-                if (s <= 1e-12f) continue;
-                float inv_s = 1.0f / s;
-                float ep = 0.0f, en = 0.0f;
-                uint32_t up0 = 0u, up1 = 0u, un0 = 0u, un1 = 0u;
-                for (int i = 0; i < 8; ++i) {
-                    float wi = im ? im[i] : 1.0f;
-                    float u = wm[i] * inv_s;
-                    int qp = q3_8_level_idx(u, th0);
-                    float dp = wm[i] - cb0[qp] * s;
-                    ep += wi * dp * dp;
-                    up0 |= ((uint32_t) qp) << (3 * i);
-
-                    int qn = q3_8_level_idx(u, th1);
-                    float dn = wm[i] - cb1[qn] * s;
-                    en += wi * dn * dn;
-                    un0 |= ((uint32_t) qn) << (3 * i);
-                }
-                for (int i = 0; i < 8; ++i) {
-                    float wi = im ? im[8 + i] : 1.0f;
-                    float u = wm[8 + i] * inv_s;
-                    int qp = q3_8_level_idx(u, th0);
-                    float dp = wm[8 + i] - cb0[qp] * s;
-                    ep += wi * dp * dp;
-                    up1 |= ((uint32_t) qp) << (3 * i);
-
-                    int qn = q3_8_level_idx(u, th1);
-                    float dn = wm[8 + i] - cb1[qn] * s;
-                    en += wi * dn * dn;
-                    un1 |= ((uint32_t) qn) << (3 * i);
-                }
-                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k;       mb_u0 = up0; mb_u1 = up1; }
-                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); mb_u0 = un0; mb_u1 = un1; }
+                if (inv_s[k] == 0.0f) continue;
+                const __m256 vinv = _mm256_set1_ps(inv_s[k]);
+                __m256 epv = _mm256_add_ps(
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vw0, vinv), vi0),
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vw1, vinv), vi1));
+                const float ep = qx8_hsum_f32x8(epv) * s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                __m256 env = _mm256_add_ps(
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vnw0, vinv), vi0),
+                    q3_eval8_cb0_avx2(_mm256_mul_ps(vnw1, vinv), vi1));
+                const float en = qx8_hsum_f32x8(env) * s2[k];
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
             }
+#else
+            const float * im = imp ? (imp + m * 16) : NULL;
+            for (int k = 1; k < 8; ++k) {
+                if (inv_s[k] == 0.0f) continue;
+                const float inv = inv_s[k];
+                float ep = 0.0f, en = 0.0f;
+                for (int i = 0; i < 16; ++i) {
+                    float wi = im ? im[i] : 1.0f;
+                    float u  = wm[i] * inv;
+                    float dp = u - cb0[q3_8_level_idx(u, th0)];
+                    float dn = u - cb1[q3_8_level_idx(u, th1)];
+                    ep += wi * dp * dp;
+                    en += wi * dn * dn;
+                }
+                ep *= s2[k];
+                en *= s2[k];
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); }
+            }
+#endif
             sb_err += mb_err;
+            if (sb_err >= best_sb_err) { pruned = 1; break; }
             cur_sc[m] = mb_sc;
-            cur_u24[2 * m + 0] = mb_u0;
-            cur_u24[2 * m + 1] = mb_u1;
         }
-        if (sb_err < best_sb_err) {
+        if (!pruned && sb_err < best_sb_err) {
             best_sb_err = sb_err;
             best_ue = (uint8_t) c_idx;
             memcpy(best_sc, cur_sc, sizeof(best_sc));
-            memcpy(best_u24, cur_u24, sizeof(best_u24));
         }
     }
 
@@ -6583,11 +7372,29 @@ static void quantize_q3_16_half(
     for (int m = 0; m < 4; ++m) {
         dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
     }
-    for (int j = 0; j < 16; ++j) {
-        uint32_t u = best_u24[j];
-        dst_qs[3 * j + 0] = (uint8_t) (u & 0xFFu);
-        dst_qs[3 * j + 1] = (uint8_t) ((u >>  8) & 0xFFu);
-        dst_qs[3 * j + 2] = (uint8_t) ((u >> 16) & 0xFFu);
+    const float best_sf = ggml_ue4m4_to_fp32(best_ue);
+    for (int m = 0; m < 8; ++m) {
+        const uint8_t sc = best_sc[m];
+        const int kv = (int) (sc & 7u);
+        uint32_t u0 = 0x6DB6DBu, u1 = 0x6DB6DBu;
+        if (kv != 0) {
+            const float inv = 1.0f / ((float) kv * best_sf);
+            const float * wm = w + m * 16;
+            const float * th = (sc & 8u) ? th1 : th0;
+            u0 = 0u; u1 = 0u;
+            for (int i = 0; i < 8; ++i) {
+                u0 |= ((uint32_t) q3_8_level_idx(wm[0 + i] * inv, th)) << (3 * i);
+                u1 |= ((uint32_t) q3_8_level_idx(wm[8 + i] * inv, th)) << (3 * i);
+            }
+        }
+        uint8_t * q0 = dst_qs + (2 * m + 0) * 3;
+        q0[0] = (uint8_t) (u0 & 0xFFu);
+        q0[1] = (uint8_t) ((u0 >>  8) & 0xFFu);
+        q0[2] = (uint8_t) ((u0 >> 16) & 0xFFu);
+        uint8_t * q1 = dst_qs + (2 * m + 1) * 3;
+        q1[0] = (uint8_t) (u1 & 0xFFu);
+        q1[1] = (uint8_t) ((u1 >>  8) & 0xFFu);
+        q1[2] = (uint8_t) ((u1 >> 16) & 0xFFu);
     }
 }
 
