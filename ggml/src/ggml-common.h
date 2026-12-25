@@ -126,6 +126,8 @@ typedef sycl::half2 ggml_half2;
 #define QR_Q2_8 1
 #define QI_Q2_16 (QK_Q2_16 / 32)
 #define QR_Q2_16 1
+#define QI_Q3_16 (QK_Q3_16 / 32)
+#define QR_Q3_16 1
 
 
 #define QI4_0 (QK4_0 / (4 * QR4_0))
@@ -254,6 +256,18 @@ typedef struct {
     uint8_t qs[QK_Q2_16 / 4];
 } block_q2_16;
 static_assert(sizeof(block_q2_16) == 74, "wrong q2_16 block size/padding");
+
+// Q3_16: 3-bit 16w micro-block asymmetric quant (2x SoA: 106 bytes / 256 weights = 3.3125 bpw, 2-byte aligned)
+// - ue4m4[2]: 2x UE4M4 (bias=13) positive super-block scales (half 0 = w[0..127], half 1 = w[128..255])
+// - scales[8]: 16 nibbles (bit3 = mirror flag 0=cb0 / 1=cb1, bits2..0 = INT3 k in 0..7), 1 per 16w
+// - qs[96]: 16 micro-blocks x 6 bytes (two 24-bit chunks of 8 x 3-bit codes per 16w, LSB-first)
+#define QK_Q3_16 256
+typedef struct {
+    uint8_t ue4m4[2];
+    uint8_t scales[QK_Q3_16 / 32];
+    uint8_t qs[(QK_Q3_16 * 3) / 8];
+} block_q3_16;
+static_assert(sizeof(block_q3_16) == 106, "wrong q3_16 block size/padding");
 
 static const int8_t kvalues_q3_8_cb[16] = {
     -86, -53, -24,   0,  23,  48,  81, 127,

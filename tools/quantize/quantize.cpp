@@ -38,6 +38,7 @@ static const std::vector<quant_option> QUANT_OPTIONS = {
     { "Q2_0",     LLAMA_FTYPE_MOSTLY_Q2_0,     " 2.25 bpw quantization (group 64)",  },
     { "Q2_16",    LLAMA_FTYPE_MOSTLY_Q2_16,    " 2.3125 bpw 16w micro-block asymmetric", },
     { "Q2_8",     LLAMA_FTYPE_MOSTLY_Q2_8,     " 2.5625 bpw 8w micro-block asymmetric", },
+    { "Q3_16",    LLAMA_FTYPE_MOSTLY_Q3_16,    " 3.3125 bpw 16w micro-block asymmetric", },
     { "Q3_8",     LLAMA_FTYPE_MOSTLY_Q3_8,     " 3.5625 bpw 8w micro-block asymmetric", },
     { "Q4_0",     LLAMA_FTYPE_MOSTLY_Q4_0,     " 4.34G, +0.4685 ppl @ Llama-3-8B",  },
     { "Q4_1",     LLAMA_FTYPE_MOSTLY_Q4_1,     " 4.78G, +0.4511 ppl @ Llama-3-8B",  },

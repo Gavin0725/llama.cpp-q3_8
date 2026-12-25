@@ -15,6 +15,7 @@
 #define VDR_Q3_8_Q8_1_MMVQ 1
 #define VDR_Q2_8_Q8_1_MMVQ 1
 #define VDR_Q2_16_Q8_1_MMVQ 1
+#define VDR_Q3_16_Q8_1_MMVQ 1
 
 #define VDR_TQ1_0_Q8_1_MMVQ 1
 
@@ -1414,6 +1415,56 @@ static __device__ __forceinline__ float vec_dot_q2_16_q8_1(
             dot16 = ggml_cuda_dp4a(qx, yv, dot16);
         }
         sumi += k2 * dot16;
+    }
+
+    return d_super * __low2float(bq8->ds) * (float) sumi;
+}
+
+static __device__ __forceinline__ float vec_dot_q3_16_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_q3_16 * bq = (const block_q3_16 *) vbq + kbx;
+    const block_q8_1 * bq8 = bq8_1 + iqs;
+
+    const float d_super = ggml_cuda_ue4m4_to_fp32(bq->ue4m4[iqs >> 2]) * (1.0f / 127.0f);
+    const uint16_t sc_pair = *(const uint16_t *) (bq->scales + (iqs & ~1));
+    const uint32_t sc8     = (iqs & 1) ? (uint32_t) (sc_pair >> 8) : (uint32_t) (sc_pair & 0xFFu);
+    const uint8_t * qp_base = bq->qs + iqs * 12;
+
+    const uint32_t w0 = (uint32_t) get_int_b2(qp_base, 0);
+    const uint32_t w1 = (uint32_t) get_int_b2(qp_base, 1);
+    const uint32_t w2 = (uint32_t) get_int_b2(qp_base, 2);
+    const uint32_t u_arr[4] = {
+        w0,
+        (w0 >> 24) | (w1 << 8),
+        (w1 >> 16) | (w2 << 16),
+        w2 >> 8
+    };
+
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+        const uint32_t sc   = (sc8 >> (4 * j)) & 0x0Fu;
+        const int      kv   = (int) (sc & 7u);
+        const uint32_t flip = sc >> 3;
+        const uint32_t lo   = flip ? 0xE9D0AF81u : 0x00E8CBAAu;
+        const uint32_t hi   = flip ? 0x56351800u : 0x7F513017u;
+
+        int dot16 = 0;
+#pragma unroll
+        for (int s2 = 0; s2 < 2; ++s2) {
+            const uint32_t u24  = u_arr[j * 2 + s2];
+            const uint32_t u12  = u24 >> 12;
+            const uint32_t sel0 = (u24 & 7u) | ((u24 & 0x38u) << 1) | ((u24 & 0x1C0u) << 2) | ((u24 & 0xE00u) << 3);
+            const uint32_t sel1 = (u12 & 7u) | ((u12 & 0x38u) << 1) | ((u12 & 0x1C0u) << 2) | ((u12 & 0xE00u) << 3);
+            const int qx = (int) ggml_cuda_byte_perm(lo, hi, sel0);
+            const int qy = (int) ggml_cuda_byte_perm(lo, hi, sel1);
+            const int u  = get_int_b4(bq8->qs, (j * 2 + s2) * 2 + 0);
+            const int v  = get_int_b4(bq8->qs, (j * 2 + s2) * 2 + 1);
+            dot16 = ggml_cuda_dp4a(qx, u, dot16);
+            dot16 = ggml_cuda_dp4a(qy, v, dot16);
+        }
+        sumi += kv * dot16;
     }
 
     return d_super * __low2float(bq8->ds) * (float) sumi;

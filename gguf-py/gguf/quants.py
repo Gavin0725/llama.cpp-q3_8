@@ -104,6 +104,7 @@ BYTESWAP_FIELDS: dict[GGMLQuantizationType, tuple[tuple[int, type[np.unsignedint
     GGMLQuantizationType.Q3_8:    (),                                                 # byte-oriented
     GGMLQuantizationType.Q2_8:    (),                                                 # byte-oriented
     GGMLQuantizationType.Q2_16:   (),                                                 # byte-oriented
+    GGMLQuantizationType.Q3_16:   (),                                                 # byte-oriented
     GGMLQuantizationType.I8:      (),                                                 # noop
 }
 
@@ -1648,4 +1649,36 @@ class Q2_16(__Quant, qtype=GGMLQuantizationType.Q2_16):
 
         vals = cls.kvalues[codes]
         dm = (d_super * k2)[:, :, None]
+        return (dm * vals).reshape((n_blocks, 256))
+
+
+class Q3_16(__Quant, qtype=GGMLQuantizationType.Q3_16):
+    kvalues = np.array(
+        [-86, -53, -24, 0, 23, 48, 81, 127, -127, -81, -48, -23, 0, 24, 53, 86],
+        dtype=np.float32,
+    )
+
+    @classmethod
+    def dequantize_blocks(cls, blocks: np.ndarray) -> np.ndarray:
+        n_blocks = blocks.shape[0]
+        ue, scales, qs = np.hsplit(blocks, [2, 10])
+
+        d_super = _ue4m4_to_fp32(ue) * np.float32(1.0 / 127.0)  # (n_blocks, 2)
+        d_super = np.repeat(d_super, 8, axis=1)                 # (n_blocks, 16)
+
+        sc_lo = scales & np.uint8(0x0F)
+        sc_hi = scales >> np.uint8(4)
+        sc = np.stack([sc_lo, sc_hi], axis=-1).reshape((n_blocks, 16))
+        kv = (sc & np.uint8(7)).astype(np.float32)
+        flip = sc & np.uint8(8)
+
+        # 32 chunks of 3 bytes (24 bits = 8 x 3-bit), paired 2 per 16w micro-block
+        qs3 = qs.reshape((n_blocks, 16, 2, 3)).astype(np.uint32)
+        u24 = qs3[:, :, :, 0] | (qs3[:, :, :, 1] << np.uint32(8)) | (qs3[:, :, :, 2] << np.uint32(16))
+        shifts = np.arange(0, 24, 3, dtype=np.uint32).reshape((1, 1, 1, 8))
+        codes = ((u24[:, :, :, None] >> shifts) & np.uint32(7)).astype(np.uint8).reshape((n_blocks, 16, 16))
+        codes = codes | flip[:, :, None]
+
+        vals = cls.kvalues[codes]
+        dm = (d_super * kv)[:, :, None]
         return (dm * vals).reshape((n_blocks, 256))

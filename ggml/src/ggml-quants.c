@@ -5734,6 +5734,7 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_Q3_8:
         case GGML_TYPE_Q2_8:
         case GGML_TYPE_Q2_16:
+        case GGML_TYPE_Q3_16:
             {
                 // All 256 UE4M4 values are finite non-negative floats (no NaN/Inf).
             } break;
@@ -5922,9 +5923,15 @@ static void quantize_q3_8_half(const float * GGML_RESTRICT w, const float * GGML
     };
 
     float amax = 0.0f;
-    for (int i = 0; i < QK_Q3_8; ++i) {
+    for (int i = 0; i < 128; ++i) {
         float a = fabsf(w[i]);
         if (a > amax) amax = a;
+    }
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 8);
+        memset(dst_qs, 0, 48);
+        return;
     }
 
     int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.97f / 7.0f));
@@ -6085,9 +6092,15 @@ static void quantize_q2_8_half(const float * GGML_RESTRICT w, const float * GGML
     static const float e2m1[8] = { 0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f };
 
     float amax = 0.0f;
-    for (int i = 0; i < QK_Q2_8; ++i) {
+    for (int i = 0; i < 128; ++i) {
         float a = fabsf(w[i]);
         if (a > amax) amax = a;
+    }
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 8);
+        memset(dst_qs, 0, 32);
+        return;
     }
 
     int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.95f / 6.0f));
@@ -6220,7 +6233,11 @@ size_t quantize_q2_8(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, 
             float mean_v = (float) (sum / (double) n_per_row);
             if (mean_v > 0.0f) {
                 float fl = 0.02f * mean_v;
-                for (int64_t c = 0; c < n_per_row; ++c) imp_lin[c] += fl;
+                float cap = 64.0f * mean_v;
+                for (int64_t c = 0; c < n_per_row; ++c) {
+                    float v = imp_lin[c] > cap ? cap : imp_lin[c];
+                    imp_lin[c] = v + fl;
+                }
             } else {
                 for (int64_t c = 0; c < n_per_row; ++c) imp_lin[c] = 1.0f;
             }
@@ -6431,4 +6448,221 @@ size_t quantize_q2_16(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst,
     }
     free(imp_lin);
     return (size_t) nrows * (size_t) nb_row * sizeof(block_q2_16);
+}
+
+static void quantize_q3_16_half(
+    const float * GGML_RESTRICT w,
+    const float * GGML_RESTRICT imp,
+    uint8_t * GGML_RESTRICT dst_ue,
+    uint8_t * GGML_RESTRICT dst_sc,
+    uint8_t * GGML_RESTRICT dst_qs,
+    int sf_radius) {
+
+    static const float cb0[8] = {
+        -86.0f/127.0f, -53.0f/127.0f, -24.0f/127.0f, 0.0f,
+         23.0f/127.0f,  48.0f/127.0f,  81.0f/127.0f, 1.0f
+    };
+    static const float cb1[8] = {
+        -1.0f, -81.0f/127.0f, -48.0f/127.0f, -23.0f/127.0f,
+         0.0f,  24.0f/127.0f,  53.0f/127.0f,  86.0f/127.0f
+    };
+    static const float th0[7] = {
+        0.5f * (-86.0f - 53.0f) / 127.0f,
+        0.5f * (-53.0f - 24.0f) / 127.0f,
+        0.5f * (-24.0f +  0.0f) / 127.0f,
+        0.5f * (  0.0f + 23.0f) / 127.0f,
+        0.5f * ( 23.0f + 48.0f) / 127.0f,
+        0.5f * ( 48.0f + 81.0f) / 127.0f,
+        0.5f * ( 81.0f +127.0f) / 127.0f,
+    };
+    static const float th1[7] = {
+        0.5f * (-127.0f - 81.0f) / 127.0f,
+        0.5f * ( -81.0f - 48.0f) / 127.0f,
+        0.5f * ( -48.0f - 23.0f) / 127.0f,
+        0.5f * ( -23.0f +  0.0f) / 127.0f,
+        0.5f * (   0.0f + 24.0f) / 127.0f,
+        0.5f * (  24.0f + 53.0f) / 127.0f,
+        0.5f * (  53.0f + 86.0f) / 127.0f,
+    };
+
+    float amax = 0.0f;
+    for (int i = 0; i < 128; ++i) {
+        float a = fabsf(w[i]);
+        if (a > amax) amax = a;
+    }
+    if (amax <= 1e-12f) {
+        *dst_ue = 0;
+        memset(dst_sc, 0, 4);
+        memset(dst_qs, 0, 48);
+        return;
+    }
+
+    const int base_idx = (int) ggml_fp32_to_ue4m4_idx(amax * (0.97f / 7.0f));
+    float best_sb_err = 1e38f;
+    uint8_t best_ue = (uint8_t) base_idx;
+    uint8_t best_sc[8] = { 0 };
+    uint32_t best_u24[16] = { 0 };
+
+    float zero_err[8];
+    for (int m = 0; m < 8; ++m) {
+        const float * wm = w + m * 16;
+        const float * im = imp ? (imp + m * 16) : NULL;
+        float e0 = 0.0f;
+        for (int i = 0; i < 16; ++i) {
+            float wi = im ? im[i] : 1.0f;
+            e0 += wi * wm[i] * wm[i];
+        }
+        zero_err[m] = e0;
+    }
+
+    for (int delta = -sf_radius; delta <= sf_radius; ++delta) {
+        int c_idx = base_idx + delta;
+        if (c_idx < 0 || c_idx > 255) continue;
+        float sf = ggml_ue4m4_to_fp32((uint8_t) c_idx);
+        float sb_err = 0.0f;
+        uint8_t cur_sc[8];
+        uint32_t cur_u24[16];
+
+        for (int m = 0; m < 8; ++m) {
+            const float * wm = w + m * 16;
+            const float * im = imp ? (imp + m * 16) : NULL;
+            float mb_err = zero_err[m];
+            uint8_t mb_sc = 0u;
+            uint32_t mb_u0 = 0x6DB6DBu; // 8 x idx 3 (0.0 in cb0)
+            uint32_t mb_u1 = 0x6DB6DBu;
+
+            for (int k = 1; k < 8; ++k) {
+                float s = (float) k * sf;
+                if (s <= 1e-12f) continue;
+                float inv_s = 1.0f / s;
+                float ep = 0.0f, en = 0.0f;
+                uint32_t up0 = 0u, up1 = 0u, un0 = 0u, un1 = 0u;
+                for (int i = 0; i < 8; ++i) {
+                    float wi = im ? im[i] : 1.0f;
+                    float u = wm[i] * inv_s;
+                    int qp = q3_8_level_idx(u, th0);
+                    float dp = wm[i] - cb0[qp] * s;
+                    ep += wi * dp * dp;
+                    up0 |= ((uint32_t) qp) << (3 * i);
+
+                    int qn = q3_8_level_idx(u, th1);
+                    float dn = wm[i] - cb1[qn] * s;
+                    en += wi * dn * dn;
+                    un0 |= ((uint32_t) qn) << (3 * i);
+                }
+                for (int i = 0; i < 8; ++i) {
+                    float wi = im ? im[8 + i] : 1.0f;
+                    float u = wm[8 + i] * inv_s;
+                    int qp = q3_8_level_idx(u, th0);
+                    float dp = wm[8 + i] - cb0[qp] * s;
+                    ep += wi * dp * dp;
+                    up1 |= ((uint32_t) qp) << (3 * i);
+
+                    int qn = q3_8_level_idx(u, th1);
+                    float dn = wm[8 + i] - cb1[qn] * s;
+                    en += wi * dn * dn;
+                    un1 |= ((uint32_t) qn) << (3 * i);
+                }
+                if (ep < mb_err) { mb_err = ep; mb_sc = (uint8_t) k;       mb_u0 = up0; mb_u1 = up1; }
+                if (en < mb_err) { mb_err = en; mb_sc = (uint8_t) (8 | k); mb_u0 = un0; mb_u1 = un1; }
+            }
+            sb_err += mb_err;
+            cur_sc[m] = mb_sc;
+            cur_u24[2 * m + 0] = mb_u0;
+            cur_u24[2 * m + 1] = mb_u1;
+        }
+        if (sb_err < best_sb_err) {
+            best_sb_err = sb_err;
+            best_ue = (uint8_t) c_idx;
+            memcpy(best_sc, cur_sc, sizeof(best_sc));
+            memcpy(best_u24, cur_u24, sizeof(best_u24));
+        }
+    }
+
+    *dst_ue = best_ue;
+    for (int m = 0; m < 4; ++m) {
+        dst_sc[m] = (uint8_t) (best_sc[2 * m] | (best_sc[2 * m + 1] << 4));
+    }
+    for (int j = 0; j < 16; ++j) {
+        uint32_t u = best_u24[j];
+        dst_qs[3 * j + 0] = (uint8_t) (u & 0xFFu);
+        dst_qs[3 * j + 1] = (uint8_t) ((u >>  8) & 0xFFu);
+        dst_qs[3 * j + 2] = (uint8_t) ((u >> 16) & 0xFFu);
+    }
+}
+
+static void quantize_q3_16_block(const float * GGML_RESTRICT w, const float * GGML_RESTRICT imp, block_q3_16 * GGML_RESTRICT dst, int sf_radius) {
+    quantize_q3_16_half(w +   0, imp ? (imp +   0) : NULL, &dst->ue4m4[0], dst->scales + 0, dst->qs +  0, sf_radius);
+    quantize_q3_16_half(w + 128, imp ? (imp + 128) : NULL, &dst->ue4m4[1], dst->scales + 4, dst->qs + 48, sf_radius);
+}
+
+void quantize_row_q3_16_ref(const float * GGML_RESTRICT x, block_q3_16 * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_Q3_16 == 0);
+    const int64_t nb = k / QK_Q3_16;
+    for (int64_t i = 0; i < nb; ++i) {
+        quantize_q3_16_block(x + i * QK_Q3_16, NULL, y + i, 2);
+    }
+}
+
+void dequantize_row_q3_16(const block_q3_16 * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_Q3_16 == 0);
+    const int64_t nb = k / QK_Q3_16;
+    for (int64_t i = 0; i < nb; ++i) {
+        float * yo = y + i * QK_Q3_16;
+        for (int h = 0; h < 2; ++h) {
+            const float d_super = ggml_ue4m4_to_fp32(x[i].ue4m4[h]) * (1.0f / 127.0f);
+            for (int lm = 0; lm < 8; ++lm) {
+                const int m = h * 8 + lm;
+                const uint8_t sc = (x[i].scales[m >> 1] >> ((m & 1) << 2)) & 0x0Fu;
+                const int kv = (int) (sc & 7u);
+                const int8_t * cb = kvalues_q3_8_cb + ((sc & 8u) ? 8 : 0);
+                const float dm = d_super * (float) kv;
+                for (int sub = 0; sub < 2; ++sub) {
+                    const uint8_t * qp = x[i].qs + (2 * m + sub) * 3;
+                    const uint32_t u = (uint32_t) qp[0] | ((uint32_t) qp[1] << 8) | ((uint32_t) qp[2] << 16);
+                    for (int j = 0; j < 8; ++j) {
+                        yo[m * 16 + sub * 8 + j] = dm * (float) cb[(u >> (3 * j)) & 7u];
+                    }
+                }
+            }
+        }
+    }
+}
+
+size_t quantize_q3_16(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrows, int64_t n_per_row, const float * imatrix) {
+    assert(n_per_row % QK_Q3_16 == 0);
+    const int64_t nb_row = n_per_row / QK_Q3_16;
+    block_q3_16 * out = (block_q3_16 *) dst;
+    float * imp_lin = NULL;
+    if (imatrix) {
+        imp_lin = (float *) malloc((size_t) n_per_row * sizeof(float));
+        if (imp_lin) {
+            double sum = 0.0;
+            for (int64_t c = 0; c < n_per_row; ++c) {
+                float v = imatrix[c] > 0.0f ? imatrix[c] : 0.0f;
+                imp_lin[c] = v;
+                sum += (double) v;
+            }
+            float mean_v = (float) (sum / (double) n_per_row);
+            if (mean_v > 0.0f) {
+                float fl = 0.02f * mean_v;
+                float cap = 64.0f * mean_v;
+                for (int64_t c = 0; c < n_per_row; ++c) {
+                    float v = imp_lin[c] > cap ? cap : imp_lin[c];
+                    imp_lin[c] = v + fl;
+                }
+            } else {
+                for (int64_t c = 0; c < n_per_row; ++c) imp_lin[c] = 1.0f;
+            }
+        }
+    }
+    for (int64_t r = 0; r < nrows; ++r) {
+        const float * row_x = src + r * n_per_row;
+        block_q3_16 * row_y = out + r * nb_row;
+        for (int64_t b = 0; b < nb_row; ++b) {
+            quantize_q3_16_block(row_x + b * QK_Q3_16, imp_lin ? (imp_lin + b * QK_Q3_16) : NULL, row_y + b, 2);
+        }
+    }
+    free(imp_lin);
+    return (size_t) nrows * (size_t) nb_row * sizeof(block_q3_16);
 }

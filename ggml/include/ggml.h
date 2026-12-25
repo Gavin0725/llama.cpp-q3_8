@@ -263,6 +263,7 @@ extern "C" {
         GGML_TYPE_Q3_8    = 44, // 3-bit 8w micro-block asymmetric (114B / 256w = 3.5625 bpw)
         GGML_TYPE_Q2_8    = 45, // 2-bit 8w micro-block asymmetric (82B / 256w = 2.5625 bpw)
         GGML_TYPE_Q2_16   = 46, // 2-bit 16w micro-block asymmetric (74B / 256w = 2.3125 bpw)
+        GGML_TYPE_Q3_16   = 47, // 3-bit 16w micro-block asymmetric (106B / 256w = 3.3125 bpw)
         GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
         GGML_TYPE_COUNT   = 144,
     };

@@ -44,6 +44,7 @@ const char * llama_ftype_name(llama_ftype ftype) {
         case LLAMA_FTYPE_MOSTLY_Q3_8:      name = LLAMA_FTYPE_PREFIX "Q3_8 - 3.5625 bpw"; break;
         case LLAMA_FTYPE_MOSTLY_Q2_8:      name = LLAMA_FTYPE_PREFIX "Q2_8 - 2.5625 bpw"; break;
         case LLAMA_FTYPE_MOSTLY_Q2_16:     name = LLAMA_FTYPE_PREFIX "Q2_16 - 2.3125 bpw"; break;
+        case LLAMA_FTYPE_MOSTLY_Q3_16:     name = LLAMA_FTYPE_PREFIX "Q3_16 - 3.3125 bpw"; break;
         case LLAMA_FTYPE_MOSTLY_Q4_0:      name = LLAMA_FTYPE_PREFIX "Q4_0"; break;
         case LLAMA_FTYPE_MOSTLY_Q4_1:      name = LLAMA_FTYPE_PREFIX "Q4_1"; break;
         case LLAMA_FTYPE_MOSTLY_Q5_0:      name = LLAMA_FTYPE_PREFIX "Q5_0"; break;
@@ -880,6 +881,7 @@ llama_model_loader::llama_model_loader(
             case GGML_TYPE_Q3_8:    ftype = LLAMA_FTYPE_MOSTLY_Q3_8;    break;
             case GGML_TYPE_Q2_8:    ftype = LLAMA_FTYPE_MOSTLY_Q2_8;    break;
             case GGML_TYPE_Q2_16:   ftype = LLAMA_FTYPE_MOSTLY_Q2_16;   break;
+            case GGML_TYPE_Q3_16:   ftype = LLAMA_FTYPE_MOSTLY_Q3_16;   break;
             default:
                 {
                     LLAMA_LOG_WARN("%s: unknown type %s\n", __func__, ggml_type_name(type_max));
