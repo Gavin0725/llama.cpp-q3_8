@@ -12,7 +12,7 @@
 #include <float.h>
 #include <stdlib.h> // for qsort
 #include <stdio.h>  // for GGML_ASSERT
-#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__) && !defined(_MSC_VER) && (defined(__linux__) || defined(__FreeBSD__) || (defined(__AVX2__) && defined(__FMA__)))
 #include <immintrin.h>
 #define GGML_Q38_HAS_AVX2_DISPATCH 1
 #endif
@@ -5909,14 +5909,23 @@ static inline int q3_8_level_idx(float u, const float * th) {
 }
 
 #if defined(GGML_Q38_HAS_AVX2_DISPATCH)
-static int qx8_cpu_has_avx2_fma(void) {
-    static int cached = -1;
-    if (cached < 0) {
-        __builtin_cpu_init();
-        cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
-    }
-    return cached;
+#if defined(__AVX2__) && defined(__FMA__)
+static inline int qx8_cpu_has_avx2_fma(void) {
+    return 1;
 }
+#else
+static int g_qx8_has_avx2_fma = 0;
+
+__attribute__((constructor))
+static void qx8_init_cpu_features(void) {
+    __builtin_cpu_init();
+    g_qx8_has_avx2_fma = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+}
+
+static inline int qx8_cpu_has_avx2_fma(void) {
+    return g_qx8_has_avx2_fma;
+}
+#endif
 
 __attribute__((target("avx2,fma")))
 static inline float qx8_hsum_f32x8(__m256 v) {
