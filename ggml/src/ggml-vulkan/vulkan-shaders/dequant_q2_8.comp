@@ -1,0 +1,30 @@
+#version 450
+
+#include "dequant_head.glsl"
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout (binding = 0) readonly buffer A {block_q2_8 data_a[];};
+layout (binding = 1) writeonly buffer D {D_TYPE data_b[];};
+
+void main() {
+    const uint ib = gl_WorkGroupID.x * 32 + gl_LocalInvocationID.x / 8;
+    if (ib >= p.nel / 256) {
+        return;
+    }
+
+    const uint ib32 = gl_LocalInvocationID.x % 8;
+    const uint b_idx = 256 * ib + 32 * ib32;
+    const float d_super = ue4m4_to_fp32(uint(data_a[ib].ue4m4[ib32 >> 2])) * (1.0 / 254.0);
+
+    [[unroll]] for (uint sub = 0; sub < 4; ++sub) {
+        const uint m = 4 * ib32 + sub;
+        const uint sc = (uint(data_a[ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+        const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+        const uint cb_off = (sc & 8u) != 0u ? 4u : 0u;
+        const uint u = uint(data_a[ib].qs[2 * m + 0]) | (uint(data_a[ib].qs[2 * m + 1]) << 8);
+        [[unroll]] for (uint j = 0; j < 8; ++j) {
+            data_b[b_idx + 8 * sub + j] = D_TYPE(dm * kvalues_q2_8_cb[cb_off + ((u >> (2 * j)) & 3u)]);
+        }
+    }
+}

@@ -611,7 +611,7 @@ vec2 get_dm(uint ib, uint a_offset) {
 }
 #endif
 
-#if defined(DATA_A_NVFP4)
+#if defined(DATA_A_NVFP4) || defined(DATA_A_Q3_8) || defined(DATA_A_Q3_16) || defined(DATA_A_Q2_8) || defined(DATA_A_Q2_16)
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(1.0, 0.0);
 }
@@ -662,6 +662,75 @@ vec2 dequantize(uint ib, uint iqs, uint a_offset) {
 }
 vec2 get_dm(uint ib, uint a_offset) {
     return vec2(float(data_a[a_offset + ib].d), 0);
+}
+#endif
+
+
+#if defined(DATA_A_Q3_8)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint h = iqs >> 7;
+    const uint m = iqs >> 3;
+    const uint j = iqs & 7u;
+    const float d_super = ue4m4_to_fp32(uint(data_a[a_offset + ib].ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(data_a[a_offset + ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint u = uint(data_a[a_offset + ib].qs[3 * m + 0])
+                 | (uint(data_a[a_offset + ib].qs[3 * m + 1]) << 8)
+                 | (uint(data_a[a_offset + ib].qs[3 * m + 2]) << 16);
+    return dm * vec2(kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)],
+                     kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)]);
+}
+#endif
+
+#if defined(DATA_A_Q3_16)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint h = iqs >> 7;
+    const uint m = iqs >> 4;
+    const uint c = (iqs >> 3) & 1u;
+    const uint j = iqs & 7u;
+    const float d_super = ue4m4_to_fp32(uint(data_a[a_offset + ib].ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(data_a[a_offset + ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint qbase = (2 * m + c) * 3;
+    const uint u = uint(data_a[a_offset + ib].qs[qbase + 0])
+                 | (uint(data_a[a_offset + ib].qs[qbase + 1]) << 8)
+                 | (uint(data_a[a_offset + ib].qs[qbase + 2]) << 16);
+    return dm * vec2(kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)],
+                     kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)]);
+}
+#endif
+
+#if defined(DATA_A_Q2_8)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint h = iqs >> 7;
+    const uint m = iqs >> 3;
+    const uint j = iqs & 7u;
+    const float d_super = ue4m4_to_fp32(uint(data_a[a_offset + ib].ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(data_a[a_offset + ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(data_a[a_offset + ib].qs[iqs >> 2]);
+    const uint sh = (j & 3u) * 2u;
+    return dm * vec2(kvalues_q2_8_cb[cb + ((qb >> sh) & 3u)],
+                     kvalues_q2_8_cb[cb + ((qb >> (sh + 2u)) & 3u)]);
+}
+#endif
+
+#if defined(DATA_A_Q2_16)
+vec2 dequantize(uint ib, uint iqs, uint a_offset) {
+    const uint h = iqs >> 7;
+    const uint m = iqs >> 4;
+    const uint j = iqs & 15u;
+    const float d_super = ue4m4_to_fp32(uint(data_a[a_offset + ib].ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(data_a[a_offset + ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(data_a[a_offset + ib].qs[iqs >> 2]);
+    const uint sh = (j & 3u) * 2u;
+    return dm * vec2(kvalues_q2_16_cb[cb + ((qb >> sh) & 3u)],
+                     kvalues_q2_16_cb[cb + ((qb >> (sh + 2u)) & 3u)]);
 }
 #endif
 
