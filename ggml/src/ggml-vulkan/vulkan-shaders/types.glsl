@@ -424,6 +424,124 @@ struct block_tq2_0_packed16
 #define DATA_A_QUANT_K
 #endif
 
+float ue4m4_to_fp32(uint b) {
+    const uint e4 = b >> 4;
+    const uint m4 = b & 0xFu;
+    if (e4 == 0u) {
+        return float(m4) * (1.0 / 65536.0);
+    }
+    return uintBitsToFloat(((e4 + 114u) << 23) | (m4 << 19));
+}
+
+const float kvalues_q3_8_cb[16] = {
+    -86.0, -53.0, -24.0,   0.0,  23.0,  48.0,  81.0, 127.0,
+   -127.0, -81.0, -48.0, -23.0,   0.0,  24.0,  53.0,  86.0
+};
+const float kvalues_q2_8_cb[8] = {
+    -64.0,   0.0,  44.0, 127.0,
+   -127.0, -44.0,   0.0,  64.0
+};
+const float kvalues_q2_16_cb[8] = {
+    -79.0,   0.0,  53.0, 127.0,
+   -127.0, -53.0,   0.0,  79.0
+};
+const float kscales_q2_8_x2[8] = {
+    0.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0
+};
+
+#define QUANT_K_Q3_8 256
+#define QUANT_R_Q3_8 1
+
+struct block_q3_8 {
+    uint8_t ue4m4[2];
+    uint8_t scales[16];
+    uint8_t qs[96];
+};
+
+struct block_q3_8_packed16 {
+    uint16_t ue4m4;
+    uint16_t scales[8];
+    uint16_t qs[48];
+};
+
+#if defined(DATA_A_Q3_8)
+#define QUANT_K QUANT_K_Q3_8
+#define QUANT_R 1
+#define A_TYPE block_q3_8
+#define A_TYPE_PACKED16 block_q3_8_packed16
+#define DATA_A_QUANT_K
+#endif
+
+#define QUANT_K_Q3_16 256
+#define QUANT_R_Q3_16 1
+
+struct block_q3_16 {
+    uint8_t ue4m4[2];
+    uint8_t scales[8];
+    uint8_t qs[96];
+};
+
+struct block_q3_16_packed16 {
+    uint16_t ue4m4;
+    uint16_t scales[4];
+    uint16_t qs[48];
+};
+
+#if defined(DATA_A_Q3_16)
+#define QUANT_K QUANT_K_Q3_16
+#define QUANT_R 1
+#define A_TYPE block_q3_16
+#define A_TYPE_PACKED16 block_q3_16_packed16
+#define DATA_A_QUANT_K
+#endif
+
+#define QUANT_K_Q2_8 256
+#define QUANT_R_Q2_8 1
+
+struct block_q2_8 {
+    uint8_t ue4m4[2];
+    uint8_t scales[16];
+    uint8_t qs[64];
+};
+
+struct block_q2_8_packed16 {
+    uint16_t ue4m4;
+    uint16_t scales[8];
+    uint16_t qs[32];
+};
+
+#if defined(DATA_A_Q2_8)
+#define QUANT_K QUANT_K_Q2_8
+#define QUANT_R 1
+#define A_TYPE block_q2_8
+#define A_TYPE_PACKED16 block_q2_8_packed16
+#define DATA_A_QUANT_K
+#endif
+
+#define QUANT_K_Q2_16 256
+#define QUANT_R_Q2_16 1
+
+struct block_q2_16 {
+    uint8_t ue4m4[2];
+    uint8_t scales[8];
+    uint8_t qs[64];
+};
+
+struct block_q2_16_packed16 {
+    uint16_t ue4m4;
+    uint16_t scales[4];
+    uint16_t qs[32];
+};
+
+#if defined(DATA_A_Q2_16)
+#define QUANT_K QUANT_K_Q2_16
+#define QUANT_R 1
+#define A_TYPE block_q2_16
+#define A_TYPE_PACKED16 block_q2_16_packed16
+#define DATA_A_QUANT_K
+#endif
+
+
 #define QUANT_K_Q3_K 256
 
 struct block_q3_K

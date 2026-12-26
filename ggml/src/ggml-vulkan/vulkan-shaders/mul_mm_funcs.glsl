@@ -715,6 +715,78 @@ void load_a_to_shmem(const uint pos_a, const uint row, const uint col, const uin
 
         const uint k_pair = row * mm_load_vec_a() / 2;
         store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
+    } else if (MmTypeA == GGML_TYPE_Q3_8) {
+        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+        const uint ib = idx / 128;
+        const uint iqs = (idx % 128) * 2;
+        const uint h = iqs >> 7;
+        const uint m = iqs >> 3;
+        const uint j = iqs & 7u;
+        const float d_super = ue4m4_to_fp32(uint(a_q3_8.data[ib].ue4m4[h])) * (1.0 / 127.0);
+        const uint sc = (uint(a_q3_8.data[ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+        const float dm = d_super * float(sc & 7u);
+        const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+        const uint u = uint(a_q3_8.data[ib].qs[3 * m + 0])
+                     | (uint(a_q3_8.data[ib].qs[3 * m + 1]) << 8)
+                     | (uint(a_q3_8.data[ib].qs[3 * m + 2]) << 16);
+        const vec2 v = dm * vec2(kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)],
+                                 kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)]);
+        const uint k_pair = row * mm_load_vec_a() / 2;
+        store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
+    } else if (MmTypeA == GGML_TYPE_Q3_16) {
+        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+        const uint ib = idx / 128;
+        const uint iqs = (idx % 128) * 2;
+        const uint h = iqs >> 7;
+        const uint m = iqs >> 4;
+        const uint c = (iqs >> 3) & 1u;
+        const uint j = iqs & 7u;
+        const float d_super = ue4m4_to_fp32(uint(a_q3_16.data[ib].ue4m4[h])) * (1.0 / 127.0);
+        const uint sc = (uint(a_q3_16.data[ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+        const float dm = d_super * float(sc & 7u);
+        const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+        const uint qbase = (2 * m + c) * 3;
+        const uint u = uint(a_q3_16.data[ib].qs[qbase + 0])
+                     | (uint(a_q3_16.data[ib].qs[qbase + 1]) << 8)
+                     | (uint(a_q3_16.data[ib].qs[qbase + 2]) << 16);
+        const vec2 v = dm * vec2(kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)],
+                                 kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)]);
+        const uint k_pair = row * mm_load_vec_a() / 2;
+        store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
+    } else if (MmTypeA == GGML_TYPE_Q2_8) {
+        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+        const uint ib = idx / 128;
+        const uint iqs = (idx % 128) * 2;
+        const uint h = iqs >> 7;
+        const uint m = iqs >> 3;
+        const uint j = iqs & 7u;
+        const float d_super = ue4m4_to_fp32(uint(a_q2_8.data[ib].ue4m4[h])) * (1.0 / 254.0);
+        const uint sc = (uint(a_q2_8.data[ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+        const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+        const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+        const uint qb = uint(a_q2_8.data[ib].qs[iqs >> 2]);
+        const uint sh = (j & 3u) * 2u;
+        const vec2 v = dm * vec2(kvalues_q2_8_cb[cb + ((qb >> sh) & 3u)],
+                                 kvalues_q2_8_cb[cb + ((qb >> (sh + 2u)) & 3u)]);
+        const uint k_pair = row * mm_load_vec_a() / 2;
+        store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
+    } else if (MmTypeA == GGML_TYPE_Q2_16) {
+        const uint idx = pos_a + col * p.stride_a / mm_load_vec_a() + row;
+        const uint ib = idx / 128;
+        const uint iqs = (idx % 128) * 2;
+        const uint h = iqs >> 7;
+        const uint m = iqs >> 4;
+        const uint j = iqs & 15u;
+        const float d_super = ue4m4_to_fp32(uint(a_q2_16.data[ib].ue4m4[h])) * (1.0 / 254.0);
+        const uint sc = (uint(a_q2_16.data[ib].scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+        const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+        const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+        const uint qb = uint(a_q2_16.data[ib].qs[iqs >> 2]);
+        const uint sh = (j & 3u) * 2u;
+        const vec2 v = dm * vec2(kvalues_q2_16_cb[cb + ((qb >> sh) & 3u)],
+                                 kvalues_q2_16_cb[cb + ((qb >> (sh + 2u)) & 3u)]);
+        const uint k_pair = row * mm_load_vec_a() / 2;
+        store_a(col, k_pair, FLOAT_TYPEV2(v.xy));
     }
 #endif
 }

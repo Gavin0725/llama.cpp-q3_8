@@ -1,0 +1,94 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int32 : require
+
+#include "mul_mat_vec_base.glsl"
+
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+
+FLOAT_TYPE temp[NUM_COLS][NUM_ROWS];
+
+void calc_superblock(const uint a_offset, const uint b_offset, const uint itid, const uint i, const uint num_blocks_per_row, const uint first_row, const uint num_rows) {
+    const uint y_idx = i * QUANT_K + 16 * itid;
+    const uint h = itid >> 3;
+
+    uint ibi = a_offset + first_row * num_blocks_per_row + i;
+    [[unroll]] for (uint n = 0; n < num_rows; ++n) {
+        const float d_super = ue4m4_to_fp32(uint(data_a[ibi].ue4m4[h])) * (1.0 / 127.0);
+        const uint sc = (uint(data_a[ibi].scales[itid >> 1]) >> ((itid & 1u) * 4u)) & 0xFu;
+        const FLOAT_TYPE dm = FLOAT_TYPE(d_super * float(sc & 7u));
+        const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+
+        const uint q0 = uint(data_a_packed16[ibi].qs[3 * itid + 0]);
+        const uint q1 = uint(data_a_packed16[ibi].qs[3 * itid + 1]);
+        const uint q2 = uint(data_a_packed16[ibi].qs[3 * itid + 2]);
+        const uint u0 = q0 | ((q1 & 0xFFu) << 16);
+        const uint u1 = (q1 >> 8) | (q2 << 8);
+
+        [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+            const uint b_base = (j * p.batch_stride_b + b_offset + y_idx) / 4;
+            vec4 b0 = load_b_vec4(b_base + 0);
+            vec4 b1 = load_b_vec4(b_base + 1);
+            vec4 b2 = load_b_vec4(b_base + 2);
+            vec4 b3 = load_b_vec4(b_base + 3);
+
+            FLOAT_TYPE s0 =
+                fma(FLOAT_TYPE(b0.x), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >>  0) & 7u)]),
+                fma(FLOAT_TYPE(b0.y), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >>  3) & 7u)]),
+                fma(FLOAT_TYPE(b0.z), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >>  6) & 7u)]),
+                fma(FLOAT_TYPE(b0.w), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >>  9) & 7u)]),
+                fma(FLOAT_TYPE(b1.x), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >> 12) & 7u)]),
+                fma(FLOAT_TYPE(b1.y), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >> 15) & 7u)]),
+                fma(FLOAT_TYPE(b1.z), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >> 18) & 7u)]),
+                    FLOAT_TYPE(b1.w) * FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u0 >> 21) & 7u)]))))))));
+
+            FLOAT_TYPE s1 =
+                fma(FLOAT_TYPE(b2.x), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >>  0) & 7u)]),
+                fma(FLOAT_TYPE(b2.y), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >>  3) & 7u)]),
+                fma(FLOAT_TYPE(b2.z), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >>  6) & 7u)]),
+                fma(FLOAT_TYPE(b2.w), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >>  9) & 7u)]),
+                fma(FLOAT_TYPE(b3.x), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >> 12) & 7u)]),
+                fma(FLOAT_TYPE(b3.y), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >> 15) & 7u)]),
+                fma(FLOAT_TYPE(b3.z), FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >> 18) & 7u)]),
+                    FLOAT_TYPE(b3.w) * FLOAT_TYPE(kvalues_q3_8_cb[cb + ((u1 >> 21) & 7u)]))))))));
+
+            temp[j][n] = fma(dm, s0 + s1, temp[j][n]);
+        }
+        ibi += num_blocks_per_row;
+    }
+}
+
+void compute_outputs(const uint32_t first_row, const uint32_t num_rows) {
+    uint a_offset, b_offset, d_offset;
+    get_offsets(a_offset, b_offset, d_offset);
+
+    const uint num_blocks_per_row = p.ncols / QUANT_K;
+
+    const uint blocks_per_wg = gl_WorkGroupSize.x / 16;
+    const uint tid = gl_LocalInvocationID.x;
+    const uint itid = tid % 16;
+    const uint ix = tid / 16;
+
+    [[unroll]] for (uint j = 0; j < NUM_COLS; ++j) {
+        [[unroll]] for (uint i = 0; i < NUM_ROWS; ++i) {
+            temp[j][i] = FLOAT_TYPE(0);
+        }
+    }
+
+    [[unroll]] for (uint i = ix; i < num_blocks_per_row; i += blocks_per_wg)
+        calc_superblock(a_offset, b_offset, itid, i, num_blocks_per_row, first_row, num_rows);
+
+    reduce_result(temp, d_offset, first_row, num_rows, tid);
+}
+
+void main() {
+    const uint first_row = NUM_ROWS * (gl_WorkGroupID.x + gl_NumWorkGroups.x * gl_WorkGroupID.z);
+
+    if (first_row + NUM_ROWS <= p.stride_d) {
+        compute_outputs(first_row, NUM_ROWS);
+    } else {
+        if (first_row >= p.stride_d) {
+            return;
+        }
+        compute_outputs(first_row, p.stride_d - first_row);
+    }
+}
