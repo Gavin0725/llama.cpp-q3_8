@@ -826,6 +826,10 @@ static void ggml_cuda_mmvq_switch_type(
     switch (type_x) {
         CASE(GGML_TYPE_Q1_0);
         CASE(GGML_TYPE_Q2_0);
+        CASE(GGML_TYPE_Q3_8);
+        CASE(GGML_TYPE_Q2_8);
+        CASE(GGML_TYPE_Q2_16);
+        CASE(GGML_TYPE_Q3_16);
         CASE(GGML_TYPE_TQ1_0);
         CASE(GGML_TYPE_TQ2_0);
         CASE(GGML_TYPE_Q4_0);
