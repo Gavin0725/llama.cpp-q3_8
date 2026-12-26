@@ -207,6 +207,10 @@ float16_t mmDecodeA(const in decodeBufA bl_in, const in uint blockCoords[2], con
     case GGML_TYPE_Q6_K:  return dequantFuncQ6_K (decodeBufQ6_K (bl_in), blockCoords, coordInBlock);
     case GGML_TYPE_TQ1_0: return dequantFuncTQ1_0(decodeBufTQ1_0(bl_in), blockCoords, coordInBlock);
     case GGML_TYPE_TQ2_0: return dequantFuncTQ2_0(decodeBufTQ2_0(bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q3_8:  return dequantFuncQ3_8 (decodeBufQ3_8 (bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q3_16: return dequantFuncQ3_16(decodeBufQ3_16(bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q2_8:  return dequantFuncQ2_8 (decodeBufQ2_8 (bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q2_16: return dequantFuncQ2_16(decodeBufQ2_16(bl_in), blockCoords, coordInBlock);
     default:              return float16_t(0);
     }
 }
@@ -226,6 +230,10 @@ f16vec4 mmDecodeA_v(const in decodeBufA bl_in, const in uint blockCoords[2], con
     case GGML_TYPE_Q6_K:  return dequantFuncQ6_K_v (decodeBufQ6_K (bl_in), blockCoords, coordInBlock);
     case GGML_TYPE_TQ1_0: return dequantFuncTQ1_0_v(decodeBufTQ1_0(bl_in), blockCoords, coordInBlock);
     case GGML_TYPE_TQ2_0: return dequantFuncTQ2_0_v(decodeBufTQ2_0(bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q3_8:  return dequantFuncQ3_8_v (decodeBufQ3_8 (bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q3_16: return dequantFuncQ3_16_v(decodeBufQ3_16(bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q2_8:  return dequantFuncQ2_8_v (decodeBufQ2_8 (bl_in), blockCoords, coordInBlock);
+    case GGML_TYPE_Q2_16: return dequantFuncQ2_16_v(decodeBufQ2_16(bl_in), blockCoords, coordInBlock);
     default:              return f16vec4(0);
     }
 }

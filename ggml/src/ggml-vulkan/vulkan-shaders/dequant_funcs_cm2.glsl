@@ -327,6 +327,135 @@ f16vec4 dequantFuncTQ2_0_v(const in decodeBufTQ2_0 bl, const in uint blockCoords
     return bl.block.d * (f16vec4(q) - f16vec4(1.0));
 }
 
+
+layout(buffer_reference, std430, buffer_reference_align = 2) buffer decodeBufQ3_8 {
+    readonly block_q3_8 block;
+};
+float16_t dequantFuncQ3_8(const in decodeBufQ3_8 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 3;
+    const uint j = idx & 7u;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint u = uint(bl.block.qs[3 * m + 0]) | (uint(bl.block.qs[3 * m + 1]) << 8) | (uint(bl.block.qs[3 * m + 2]) << 16);
+    return float16_t(dm * kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)]);
+}
+f16vec4 dequantFuncQ3_8_v(const in decodeBufQ3_8 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 3;
+    const uint j = idx & 7u;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint u = uint(bl.block.qs[3 * m + 0]) | (uint(bl.block.qs[3 * m + 1]) << 8) | (uint(bl.block.qs[3 * m + 2]) << 16);
+    return f16vec4(dm * vec4(
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 0))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 2))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 3))) & 7u)]));
+}
+
+layout(buffer_reference, std430, buffer_reference_align = 2) buffer decodeBufQ3_16 {
+    readonly block_q3_16 block;
+};
+float16_t dequantFuncQ3_16(const in decodeBufQ3_16 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 4;
+    const uint c = (idx >> 3) & 1u;
+    const uint j = idx & 7u;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint qbase = (2 * m + c) * 3;
+    const uint u = uint(bl.block.qs[qbase + 0]) | (uint(bl.block.qs[qbase + 1]) << 8) | (uint(bl.block.qs[qbase + 2]) << 16);
+    return float16_t(dm * kvalues_q3_8_cb[cb + ((u >> (3 * j)) & 7u)]);
+}
+f16vec4 dequantFuncQ3_16_v(const in decodeBufQ3_16 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 4;
+    const uint c = (idx >> 3) & 1u;
+    const uint j = idx & 7u;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 127.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * float(sc & 7u);
+    const uint cb = (sc & 8u) != 0u ? 8u : 0u;
+    const uint qbase = (2 * m + c) * 3;
+    const uint u = uint(bl.block.qs[qbase + 0]) | (uint(bl.block.qs[qbase + 1]) << 8) | (uint(bl.block.qs[qbase + 2]) << 16);
+    return f16vec4(dm * vec4(
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 0))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 1))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 2))) & 7u)],
+        kvalues_q3_8_cb[cb + ((u >> (3 * (j + 3))) & 7u)]));
+}
+
+layout(buffer_reference, std430, buffer_reference_align = 2) buffer decodeBufQ2_8 {
+    readonly block_q2_8 block;
+};
+float16_t dequantFuncQ2_8(const in decodeBufQ2_8 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 3;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(bl.block.qs[idx >> 2]);
+    return float16_t(dm * kvalues_q2_8_cb[cb + ((qb >> ((idx & 3u) * 2u)) & 3u)]);
+}
+f16vec4 dequantFuncQ2_8_v(const in decodeBufQ2_8 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 3;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(bl.block.qs[idx >> 2]);
+    return f16vec4(dm * vec4(
+        kvalues_q2_8_cb[cb + ((qb >> 0) & 3u)],
+        kvalues_q2_8_cb[cb + ((qb >> 2) & 3u)],
+        kvalues_q2_8_cb[cb + ((qb >> 4) & 3u)],
+        kvalues_q2_8_cb[cb + ((qb >> 6) & 3u)]));
+}
+
+layout(buffer_reference, std430, buffer_reference_align = 2) buffer decodeBufQ2_16 {
+    readonly block_q2_16 block;
+};
+float16_t dequantFuncQ2_16(const in decodeBufQ2_16 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 4;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(bl.block.qs[idx >> 2]);
+    return float16_t(dm * kvalues_q2_16_cb[cb + ((qb >> ((idx & 3u) * 2u)) & 3u)]);
+}
+f16vec4 dequantFuncQ2_16_v(const in decodeBufQ2_16 bl, const in uint blockCoords[2], const in uint coordInBlock[2]) {
+    const uint idx = coordInBlock[1];
+    const uint h = idx >> 7;
+    const uint m = idx >> 4;
+    const float d_super = ue4m4_to_fp32(uint(bl.block.ue4m4[h])) * (1.0 / 254.0);
+    const uint sc = (uint(bl.block.scales[m >> 1]) >> ((m & 1u) * 4u)) & 0xFu;
+    const float dm = d_super * kscales_q2_8_x2[sc & 7u];
+    const uint cb = (sc & 8u) != 0u ? 4u : 0u;
+    const uint qb = uint(bl.block.qs[idx >> 2]);
+    return f16vec4(dm * vec4(
+        kvalues_q2_16_cb[cb + ((qb >> 0) & 3u)],
+        kvalues_q2_16_cb[cb + ((qb >> 2) & 3u)],
+        kvalues_q2_16_cb[cb + ((qb >> 4) & 3u)],
+        kvalues_q2_16_cb[cb + ((qb >> 6) & 3u)]));
+}
+
 layout(buffer_reference, std430, buffer_reference_align = 4) buffer decodeBufQ2_K {
    readonly block_q2_K block;
 };
@@ -1467,6 +1596,18 @@ float16_t dequantFuncF8_E4M3(const in decodeBufF8_E4M3 bl, const in uint blockCo
 #elif defined(DATA_A_TQ2_0)
 #define dequantFuncA dequantFuncTQ2_0
 #define dequantFuncA_v dequantFuncTQ2_0_v
+#elif defined(DATA_A_Q3_8)
+#define dequantFuncA dequantFuncQ3_8
+#define dequantFuncA_v dequantFuncQ3_8_v
+#elif defined(DATA_A_Q3_16)
+#define dequantFuncA dequantFuncQ3_16
+#define dequantFuncA_v dequantFuncQ3_16_v
+#elif defined(DATA_A_Q2_8)
+#define dequantFuncA dequantFuncQ2_8
+#define dequantFuncA_v dequantFuncQ2_8_v
+#elif defined(DATA_A_Q2_16)
+#define dequantFuncA dequantFuncQ2_16
+#define dequantFuncA_v dequantFuncQ2_16_v
 #elif defined(DATA_A_Q2_K)
 #define dequantFuncA dequantFuncQ2_K
 #define dequantFuncA_v dequantFuncQ2_K_v

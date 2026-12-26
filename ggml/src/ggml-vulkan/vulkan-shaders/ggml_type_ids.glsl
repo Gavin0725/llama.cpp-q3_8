@@ -31,5 +31,9 @@
 #define GGML_TYPE_Q1_0    41u
 #define GGML_TYPE_Q2_0    42u
 #define GGML_TYPE_F8_E4M3 43u
+#define GGML_TYPE_Q3_8    44u
+#define GGML_TYPE_Q2_8    45u
+#define GGML_TYPE_Q2_16   46u
+#define GGML_TYPE_Q3_16   47u
 
 #endif // !defined(GGML_TYPE_IDS_COMP)
