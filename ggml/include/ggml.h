@@ -322,6 +322,10 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q1_0    = 27, // except 1d tensors
         GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
         GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q3_8    = 30, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q2_8    = 31, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q2_16   = 32, // except 1d tensors
+        GGML_FTYPE_MOSTLY_Q3_16   = 33, // except 1d tensors
         GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
     };
 
