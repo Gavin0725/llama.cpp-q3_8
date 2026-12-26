@@ -20,9 +20,7 @@
 #define UNUSED GGML_UNUSED
 
 // unpack routines for various quant types src0
-// q3_8 / q3_16 / q2_8 / q2_16: 256-weight 2x SoA mirror-codebook formats (BIAS = 128, ACTBIAS = false)
-// Dual ue4m4[2] super-scales are normalized to d_max via hm[h] = round(d[h] / d_max * 128) in [0..128],
-// keeping scales_row[s] <= 128 * 12 = 1536 (overflow-free in int32 accumulation across 256 weights).
+// q3_8/q3_16/q2_8/q2_16 tiled unpack (BIAS = 128, ACTBIAS = false): normalize dual ue4m4[2] super-scales to d_max via hm[h] = round(d[h] / d_max * 128) in [0..128] so scales_row[s] <= 1536 fits in int32
 
 static const uint8_t k_q3_8_tiled_cb_u8[16] = {
     42, 75, 104, 128, 151, 176, 209, 255, 1, 47, 80, 105, 128, 152, 181, 214
