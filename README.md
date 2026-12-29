@@ -1,3 +1,10 @@
+> [!NOTE]
+> **Fork (`Q3_8`, `Q3_16`, `Q2_8` & `Q2_16` Native Quantization)**: This fork adds native `Q3_8` (**3.5625 bpw**, `114 B / 256 w`), `Q3_16` (**3.3125 bpw**, `106 B / 256 w`), `Q2_8` (**2.5625 bpw**, `82 B / 256 w`), and `Q2_16` (**2.3125 bpw**, `74 B / 256 w`) formats across CPU (**AVX2 + Tiled GEMM + ARM64 NEON + scalar**), CUDA (**MMVQ + INT8 Tensor Core MMQ + HIP compat**), `llama-quantize` (**static mixed-prec + PR #15550 `--target-bpw`/`--target-size` + `imatrix`**), and `gguf-py`.
+> - Quick-Start & Build Guide: **[README_Q3_8_Q2_8.md](README_Q3_8_Q2_8.md)**
+> - Complete PPL, KL Divergence & CPU/CUDA Benchmarks: **[BENCHMARK_REPORT.md](BENCHMARK_REPORT.md)**
+> - Sample GGUFs (HuggingFace): **[Gavin-chen/LFM2.5-230M-Q3_8-Q2_8-GGUF](https://huggingface.co/Gavin-chen/LFM2.5-230M-Q3_8-Q2_8-GGUF)**
+> - Pure-code branch (without fork docs): [`feat/q3_8-q2_8`](https://github.com/Gavin0725/llama.cpp-q3_8/tree/feat/q3_8-q2_8)
+
 # llama.cpp
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
